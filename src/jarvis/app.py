@@ -1,0 +1,636 @@
+"""Jarvis card: always running, woken by a hotkey, talks back, sleeps again.
+
+Run:  uv run jarvis [--no-window]      (or: uv run python -m jarvis.app)
+Serves http://127.0.0.1:8765 and opens it as an app window.
+
+Flow:  asleep --hotkey--> greeting --> listening --> thinking/speaking --> listening (follow-up) --> asleep
+- JARVIS_HOTKEY (.env, default ctrl+alt+j) wakes Jarvis; pressed again while he talks it cuts him off,
+  pressed while he listens it sends him back to sleep. Typing in the card also wakes him (without a greeting).
+- Talking over Jarvis (BARGE_IN=on) stops the playback and he listens again. Best with headphones.
+- "That's all", "go to sleep", "thanks Jarvis" or FOLLOW_UP_S seconds of silence end the conversation.
+  With Ravana (the chat character) it's conversation mode: he keeps listening for CHAT_IDLE_S seconds of silence.
+The voice comes from JARVIS_VOICE in .env: stock male voice by default, or my cloned voice ("clone").
+
+The web server (threaded, so the live event stream and normal requests run side by side) listens on
+127.0.0.1 only. Every command endpoint needs the per-run token that is written into the card's page,
+plus our own Host/Origin and a small JSON body, so other websites open in the browser can't drive Jarvis.
+"""
+
+import argparse
+import atexit
+import ctypes
+import ctypes.wintypes
+import hmac
+import json
+import logging
+import os
+import queue
+import random
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import keyboard
+import psutil
+import requests
+from dotenv import load_dotenv
+
+from jarvis import ROOT
+from jarvis import assistant as A
+from jarvis import brains as B
+from jarvis import tools as T
+from jarvis import voices as V
+from jarvis.log import setup_logging
+
+log = logging.getLogger(__name__)
+
+PORT = 8765
+HOST = "127.0.0.1"  # this PC only; never 0.0.0.0
+ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}  # Host header check stops DNS-rebinding pages
+ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
+TOKEN = secrets.token_urlsafe(32)  # new every run; only the card's own page gets it
+TOKEN_SLOT = b"__JARVIS_TOKEN__"  # placeholder in index.html
+API = {"/api/text", "/api/wake", "/api/stop", "/api/password"}
+MAX_BODY, MAX_TEXT, MAX_CODE = 16 * 1024, 2000, 128  # bytes; characters
+DRAIN_MAX = 64 * 1024  # a refused request's body is read and dropped up to this size, so the refusal arrives cleanly
+PAGE_HEADERS = {  # the card may only load its own files and can't be framed by other sites
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                               "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+UI = Path(__file__).parent / "ui" / "index.html"
+VOICE_SERVER_LOG = ROOT / "engines" / "voice_server.log"
+WINDOW_TITLE = "Jarvis"
+VENDOR_TYPES = {".js": "text/javascript", ".obj": "text/plain", ".glb": "model/gltf-binary"}
+EDGE_PROFILE = ROOT / "data" / "edge"
+load_dotenv(ROOT / ".env")
+FULLSCREEN = os.getenv("CARD", "fullscreen").strip().lower() != "window"
+HOTKEY = os.getenv("JARVIS_HOTKEY", "ctrl+alt+j").strip() or "ctrl+alt+j"
+FOLLOW_UP_S = float(os.getenv("FOLLOW_UP_S", "20"))  # how long Jarvis waits for a follow-up before sleeping
+CHAT_IDLE_S = float(os.getenv("CHAT_IDLE_S", "180"))  # Ravana's conversation mode: he keeps listening this long in silence
+BARGE_IN = os.getenv("BARGE_IN", "on").strip().lower() != "off"
+WHISPER = os.getenv("WHISPER_MODEL", "medium.en")  # best on the owner's accent (19 Nov: 15% word errors vs 18% small.en)
+PASSWORD = os.getenv("JARVIS_PASSWORD", "").strip()  # for shutdown/restart/sign-out; never logged, stored or sent to the model
+PASSWORD_WAIT_S = 30  # how long Jarvis waits for the password to be typed
+
+
+def voice_server_up() -> bool:
+    try:
+        requests.get(f"{V.TTS_URL}/docs", timeout=2)
+        return True
+    except requests.RequestException:
+        return False
+
+
+def ensure_voice_server(timeout_s: float = 240) -> bool:
+    """Start the GPT-SoVITS server for the cloned voice if it is not running yet."""
+    if voice_server_up():
+        return True
+    log.info("Starting the cloned-voice server (log: %s)", VOICE_SERVER_LOG)
+    proc = subprocess.Popen([sys.executable, "-m", "jarvis.voice_server"], stdout=VOICE_SERVER_LOG.open("w"),
+                            stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+    # voice_server spawns its own python child; /T kills the whole tree on exit
+    atexit.register(lambda: subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True))
+    end = time.time() + timeout_s
+    while time.time() < end and proc.poll() is None:
+        if voice_server_up():
+            return True
+        time.sleep(2)
+    log.error("Voice server did not start within %.0f s", timeout_s)
+    return False
+
+
+def close_old_cards() -> None:
+    """Close card windows left from an earlier run: one open while Jarvis was stopped shows Edge's
+    "webpage not found" page, which has none of the card's code and can't reload itself."""
+    if os.name != "nt":
+        return
+    for h, title, program in T.windows(include_card=True):
+        if program != "msedge":
+            continue
+        pid = ctypes.wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        try:
+            ours = any(str(EDGE_PROFILE) in a for a in psutil.Process(pid.value).cmdline())
+        except psutil.Error:
+            continue
+        if ours:
+            log.info("Closing the old card window (%s)", title)
+            ctypes.windll.user32.PostMessageW(h, T.WM_CLOSE, 0, 0)
+            time.sleep(0.5)
+
+
+def open_window(url: str, full: bool = True) -> None:
+    """Open the card in Edge: full-screen desk display by default (F11 leaves it), or a small window."""
+    edge = shutil.which("msedge") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+    if not Path(edge).exists():
+        webbrowser.open(url)
+        return
+    close_old_cards()
+    # own profile folder: Edge then always starts a fresh process, so the flags are honored even when
+    # the normal Edge is already open, and Jarvis stays out of the user's browsing profile
+    args = [edge, f"--user-data-dir={EDGE_PROFILE}", "--no-first-run", "--no-default-browser-check"]
+    if full:
+        args += [f"--app={url}?full=1", "--start-fullscreen"]
+    else:
+        args += [f"--app={url}", "--window-size=440,760"]
+    subprocess.Popen(args)
+
+
+def focus_window() -> None:
+    """Bring the card to the front when Jarvis wakes up (best effort, Windows only)."""
+    if os.name != "nt":
+        return
+    u = ctypes.windll.user32
+    h = u.FindWindowW(None, WINDOW_TITLE)
+    if h:
+        u.ShowWindow(h, 9)  # SW_RESTORE
+        u.SetForegroundWindow(h)
+
+
+class Hub:
+    """Pushes events to every open window (Server-Sent Events)."""
+
+    def __init__(self) -> None:
+        self.clients: list[queue.Queue] = []
+        self.lock = threading.Lock()
+        self.sticky: dict[str, dict] = {}  # latest state/mic/ready, replayed to new windows
+
+    def connect(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue()
+        with self.lock:
+            self.clients.append(q)
+            for ev in self.sticky.values():
+                q.put(ev)
+        return q
+
+    def disconnect(self, q: queue.Queue) -> None:
+        with self.lock:
+            self.clients.remove(q)
+
+    def emit(self, **ev) -> None:
+        if ev["type"] in {"state", "mic", "ready", "character"}:
+            self.sticky[ev["type"]] = ev
+        with self.lock:
+            for q in self.clients:
+                q.put(ev)
+
+
+class Engine:
+    """Assistant loop on a background thread: sleeps until woken, then talks until the conversation ends."""
+
+    def __init__(self, hub: Hub) -> None:
+        self.hub = hub
+        self.inbox: queue.Queue = queue.Queue()
+        self.wake = threading.Event()  # hotkey or typed text: wakes him up, or ends listening early
+        self.cut = threading.Event()  # set to cut the current reply short
+        self.phase = "starting"
+        self.speaker: A.Speaker | None = None
+        self.tools: T.Tools | None = None
+        self.ear: A.Listener | None = None
+        self.stt = None
+        self.asking = False  # waiting for the password: barge-in is paused
+        self.secret: str | None = None  # a password typed in the card
+        self.who = "jarvis"  # who answers: "jarvis" (commands) or "chat" (the conversation character)
+        self.brains: dict[str, B.Brain] = {}
+        self.voices: dict = {}
+
+    @property
+    def brain(self) -> B.Brain:
+        return self.brains[self.who]
+
+    def names(self, who: str) -> str:
+        return "Jarvis" if who == "jarvis" else B.chat_name()
+
+    def switch(self, who: str) -> bool:
+        """Hand the conversation to Jarvis or the chat character: brain, voice and the card's look."""
+        if who == "chat" and B.LOCAL_ONLY:
+            self.speaker.say(f"{B.chat_name()} is switched off for now. I'll answer everything myself.")
+            return False
+        if who == "chat" and "chat" not in self.brains:
+            self.speaker.say("The chat assistant isn't set up yet. It needs a Gemini key in the settings file.")
+            return False
+        if who != self.who:
+            log.info("Switched to %s", self.names(who))
+        self.who = who
+        self.speaker.use(self.voices[who])
+        self.hub.emit(type="character", who=who, name=self.names(who))
+        self.hub.emit(type="ready", model=self.brain.label)
+        return True
+
+    def hello(self) -> str:
+        """What the active character says when woken or switched to."""
+        if self.who == "jarvis":
+            return A.greeting()
+        name = os.getenv("USER_NAME", "").strip()
+        return random.choice([f"Hey{' ' + name if name else ''}. What's on your mind?",
+                              f"Hi, it's {B.chat_name()}. What would you like to talk about?",
+                              "I'm here. What's up?"])
+
+    def state(self, s: str, detail: str = "") -> None:
+        log.debug("State: %s %s", s, detail)
+        self.phase = s
+        self.hub.emit(type="state", state=s, detail=detail)
+
+    def thought(self, title: str, text: str) -> None:
+        self.state("thinking", title)
+        self.hub.emit(type="thought", title=title, text=text)
+
+    def submit(self, text: str) -> None:
+        self.inbox.put(text)
+        self.wake.set()
+
+    def hotkey(self) -> None:
+        log.info("Hotkey while %s", self.phase)
+        if self.phase in ("thinking", "speaking"):
+            self.interrupt()
+        else:  # asleep: wake up; listening: stop listening and go back to sleep
+            self.wake.set()
+
+    def interrupt(self) -> None:
+        if self.phase in ("thinking", "speaking") and self.speaker:
+            log.info("Interrupted")
+            self.cut.set()
+            self.speaker.stop()
+            self.hub.emit(type="interrupted")
+
+    def give_password(self, code: str) -> None:
+        """A password typed in the card (only taken while Jarvis is asking for one)."""
+        if self.asking:
+            self.secret = code
+            self.wake.set()
+
+    def ask_password(self, what: str) -> bool:
+        """Before a risky action: ask for the password, typed in the card only (never spoken), and check it here.
+
+        The answer never reaches the model, the chat, the memory or the log; only accepted/refused is logged.
+        The hotkey or X cancels, and so does PASSWORD_WAIT_S seconds without an answer."""
+        if not PASSWORD:
+            log.warning("No JARVIS_PASSWORD in .env: refusing %s", what)
+            self.speaker.say("No password is set up for that yet, so I won't do it.")
+            return False
+        self.asking, self.secret = True, None
+        try:
+            self.speaker.wait()  # let him finish what he was saying
+            self.hub.emit(type="password", what=what)
+            self.speaker.say(f"{what} needs your password. Please type it below.")
+            self.speaker.wait()
+            self.state("listening", f"Type the password to confirm: {what}")
+            self.wake.clear()
+            if self.secret is None:  # typed while the prompt was still being spoken: check it right away
+                self.wake.wait(PASSWORD_WAIT_S)
+            self.wake.clear()
+            said = self.secret
+            ok = T.password_ok(said or "", PASSWORD)
+            log.info("Password for '%s': %s", what, "accepted" if ok else "not given" if not said else "wrong")
+            return ok
+        finally:
+            self.asking, self.secret = False, None
+            self.hub.emit(type="password", what=None)
+            self.state("thinking")
+
+    def run(self) -> None:
+        try:
+            self._run()
+        except SystemExit as e:  # Brain exits when no API key is set
+            log.error("%s", e)
+            self.state("error", str(e))
+        except Exception as e:
+            log.exception("Assistant loop crashed")
+            self.state("error", f"{type(e).__name__}: {e}")
+
+    def _run(self) -> None:
+        self.hub.emit(type="mic", on=False)
+        self.state("starting", "Waking up the brain")
+        self.brains["jarvis"] = brain = B.jarvis_brain(B.Memory())
+        if B.LOCAL_ONLY:  # one local brain for everything: no Gemini, no chat character
+            log.info("LOCAL_ONLY: %s answers everything; %s and Gemini are off", brain.label, B.chat_name())
+        else:
+            try:  # the chat character: its own Gemini key and its own memory file
+                self.brains["chat"] = B.chat_brain(B.Memory(B.CHAT_DB_FILE, who=B.chat_name()))
+            except RuntimeError as e:
+                log.warning("Chat character off: %s", e)
+        self.state("starting", "Loading the voice")
+        voice = V.make_voice()
+        self.voices = {"jarvis": voice, "chat": V.make_chat_voice(voice)}
+        if voice.name == "clone" and not ensure_voice_server():
+            self.state("starting", "Voice server failed - text replies only")
+        self.speaker = A.Speaker(voice, on_speaking=lambda: self.state("speaking"),
+                                 on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay))
+        self.tools = T.Tools(say=self.speaker.say, notify=self.hub.emit, ask_password=self.ask_password)
+        self.state("starting", "Loading the ears")
+        stt = self.stt = A.WhisperModel(WHISPER, device="cuda", compute_type="float16")
+        ear = self.ear = A.Listener()
+        ear.calibrate()
+        self.hub.emit(type="character", who="jarvis", name="Jarvis")
+        self.hub.emit(type="ready", model=brain.label)
+        log.info("Ready. Press %s to talk.", HOTKEY)
+
+        while True:
+            self.state("asleep", f"Press {HOTKEY} to talk, or type below")
+            self.wake.wait()
+            self.wake.clear()
+            typed = self._typed()
+            if typed is None:  # woken by the hotkey: say hello
+                self.state("waking", "Hey")
+                focus_window()
+                self.speaker.say(self.hello())
+                self.speaker.wait()
+            self.hub.emit(type="mic", on=True)
+            with ear.session():  # one open mic for the whole conversation (closed again in standby)
+                self._conversation(stt, ear, typed)
+            self.hub.emit(type="mic", on=False)
+
+    def _typed(self) -> str | None:
+        try:
+            return self.inbox.get_nowait()
+        except queue.Empty:
+            return None
+
+    def _conversation(self, stt, ear: A.Listener, text: str | None) -> None:
+        """Answer until the person is done: silence, a sleep phrase or the hotkey while listening.
+        "Switch to the other mode", "hey Jarvis" and the like hand over between the two characters."""
+        while True:
+            if text is None:
+                chat = self.who == "chat"  # conversation mode: just talk, no wake word, until a long silence
+                self.state("listening", "Conversation mode - just talk" if chat else "I'm listening")
+                audio = ear.listen(stop=self.wake, wait_s=CHAT_IDLE_S if chat else FOLLOW_UP_S,
+                                   on_level=lambda d: self.hub.emit(type="level", db=round(float(d), 1)))
+                self.wake.clear()
+                text = self._typed()
+                if audio is None and text is None:  # silence or hotkey: back to sleep
+                    log.info("Conversation over")
+                    return
+                if audio is not None:
+                    self.state("thinking", "Transcribing")
+                    try:
+                        text = A.transcribe(stt, audio)
+                    except Exception as e:  # e.g. a CUDA library problem; say so and go back to sleep
+                        log.exception("Transcription failed")
+                        self.hub.emit(type="delta", text=f"(I couldn't hear that: {e})")
+                        self.hub.emit(type="done")
+                        self.speaker.say("Sorry, my ears glitched. Check the log.")
+                        self.speaker.wait()
+                        return
+                    if text and self.speaker.is_echo(text) and not spoken_command(text):  # the mic heard Jarvis herself
+                        log.info("Ignored my own voice: %r", text)
+                        text = ""
+                    if not text:
+                        text = None
+                        continue
+            text = A.normalize_wake(text)  # "Here's RVS, open YouTube" -> "hey Jarvis, open YouTube"
+            who, rest = A.parse_switch(text, self.who)
+            if who:
+                self.hub.emit(type="user", text=text)
+                log.info("You: %s", text)
+                if self.switch(who) and not rest:
+                    self.speaker.say(self.hello() if who == "chat" else f"Jarvis here, {A.title()}. Ready for your command.")
+                self.speaker.wait()
+                self.hub.emit(type="done")
+                text = rest or None
+                continue
+            if A.SLEEP_WORDS.search(text):
+                self.hub.emit(type="user", text=text)
+                log.info("You: %s", text)
+                self.speaker.say(A.goodbye() if self.who == "jarvis" else random.choice(["Talk soon.", "Okay, see you later."]))
+                self.speaker.wait()
+                return
+            self._answer(ear, text)
+            text = None
+
+    def _answer(self, ear: A.Listener, text: str) -> None:
+        self.hub.emit(type="user", text=text)
+        self.state("thinking")
+        self.cut.clear()
+        done = threading.Event()
+        watcher = None
+        if BARGE_IN:  # listen for the person talking over Jarvis (not while they say the password)
+            def watch() -> None:
+                while ear.watch(self.speaker, done):
+                    if not self.asking:
+                        self.interrupt()  # what they're saying becomes the start of the next turn
+                        return
+                    ear.carry = []
+                    while self.asking and not done.is_set():
+                        time.sleep(0.1)
+            watcher = threading.Thread(target=watch, daemon=True)
+            watcher.start()
+        try:
+            A.reply(self.brain, self.speaker, text, abort=self.cut,
+                    on_text=lambda p: self.hub.emit(type="delta", text=p),
+                    on_thought=self.thought,
+                    on_remember=lambda f: self.hub.emit(type="remembered", text=f),
+                    tools=self.tools if self.who == "jarvis" else None,  # only Jarvis touches the computer
+                    on_action=lambda name, r: self.hub.emit(type="action", ok=bool(r.get("ok")),
+                                                            text=r.get("summary") or r.get("error") or name))
+        except Exception as e:  # e.g. rate limit, no credits or no internet; keep the loop alive
+            log.exception("Reply failed")
+            code = getattr(e, "code", None)
+            if code == 429:
+                msg = "I've used up today's free Gemini requests. Try again later."
+            elif code == 503:
+                msg = "Gemini is overloaded right now. Try again in a moment."
+            elif isinstance(e, (requests.ConnectionError, requests.Timeout)):
+                msg = "I can't reach my brain. Check the internet, or that Ollama is running."
+            else:
+                msg = "Sorry, something went wrong. It's in the log."
+            self.hub.emit(type="delta", text=msg)
+            self.speaker.say(msg)
+            self.speaker.wait()
+        finally:
+            done.set()
+            if watcher:
+                watcher.join(timeout=1)
+        self.hub.emit(type="done")
+
+
+def spoken_command(text: str) -> bool:
+    """A switch or sleep phrase of two words or more. It's acted on even when it matches what Jarvis just said:
+    she tells you to "say switch to Ravana", and you saying it back isn't an echo. (A lone name still can be.)"""
+    t = A.normalize_wake(text)
+    return len(A.plain(t).split()) >= 2 and (A.parse_switch(t, "jarvis")[0] is not None or bool(A.SLEEP_WORDS.search(t)))
+
+
+def already_running() -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", PORT), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # on Windows the default lets a second Jarvis bind the same port silently
+
+
+def token_ok(given: str | None) -> bool:
+    return bool(given) and hmac.compare_digest(given.encode(), TOKEN.encode())
+
+
+def make_handler(hub: Hub, engine: Engine):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args) -> None:
+            log.debug("HTTP %s", fmt % args)
+
+        def _send(self, code: int, body: bytes = b"", ctype: str = "text/plain", headers: dict | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _refuse(self, code: int, why: str) -> None:
+            log.warning("Refused %s %s: %s", self.command, urlsplit(self.path).path, why)  # never logs tokens or bodies
+            if self.command == "POST" and not getattr(self, "body_read", False):
+                self._discard_body()
+            self.close_connection = True
+            self._send(code)
+
+        def _discard_body(self) -> None:
+            """Read and drop the unread body of a refused request (up to DRAIN_MAX bytes, 2 s at most).
+            Closing a connection with unread data makes Windows reset it, and the caller never sees the refusal."""
+            try:
+                left = min(int(self.headers.get("Content-Length", "0") or 0), DRAIN_MAX)
+            except ValueError:
+                return
+            self.connection.settimeout(2)
+            try:
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 8192))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            except OSError:
+                pass
+
+        def _host_ok(self) -> bool:
+            return self.headers.get("Host", "") in ALLOWED_HOSTS
+
+        def do_GET(self) -> None:
+            if not self._host_ok():
+                return self._refuse(403, "unexpected Host header")
+            url = urlsplit(self.path)
+            path = url.path  # the card is opened as /?full=1
+            if path == "/":
+                self._send(200, UI.read_bytes().replace(TOKEN_SLOT, TOKEN.encode()), "text/html; charset=utf-8", PAGE_HEADERS)
+            elif path == "/health":  # lets a card with an old token see the app is back, then reload
+                self._send(204)
+            elif path.startswith("/vendor/") and path.endswith(tuple(VENDOR_TYPES)):  # Three.js and the face models
+                f = (UI.parent / path.lstrip("/")).resolve()
+                if f.is_file() and UI.parent.resolve() in f.parents:
+                    self._send(200, f.read_bytes(), VENDOR_TYPES[f.suffix])
+                else:
+                    self._send(404)
+            elif path == "/events":  # the live stream carries the conversation: token required
+                if not token_ok(parse_qs(url.query).get("token", [""])[0]):
+                    return self._refuse(403, "event stream without a valid token")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                q = hub.connect()
+                try:
+                    while True:
+                        try:
+                            ev = q.get(timeout=15)
+                            self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
+                        except queue.Empty:
+                            self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+                finally:
+                    hub.disconnect(q)
+            else:
+                self._send(404)
+
+        def do_POST(self) -> None:
+            """Commands from the card. Checked in order: known endpoint, our Host, no foreign Origin, the token,
+            JSON content type, body size, valid JSON object, then the fields themselves."""
+            path = urlsplit(self.path).path
+            if path not in API:
+                return self._refuse(404, "unknown endpoint")
+            if not self._host_ok():
+                return self._refuse(403, "unexpected Host header")
+            origin = self.headers.get("Origin")
+            if origin is not None and origin not in ALLOWED_ORIGINS:
+                return self._refuse(403, f"cross-site request from {origin[:80]}")
+            if not token_ok(self.headers.get("X-Jarvis-Token")):
+                return self._refuse(403, "missing or wrong token")
+            if self.headers.get_content_type() != "application/json":
+                return self._refuse(415, "not JSON")
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self._refuse(400, "bad Content-Length")
+            if not 0 <= size <= MAX_BODY:
+                return self._refuse(413, f"body of {size} bytes")
+            self.body_read = True
+            try:
+                body = json.loads(self.rfile.read(size) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._refuse(400, "invalid JSON")
+            if not isinstance(body, dict):
+                return self._refuse(400, "JSON is not an object")
+            if path == "/api/text":
+                text = body.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+                    return self._refuse(400, "text missing or too long")
+                engine.submit(text.strip())
+            elif path == "/api/password":
+                code = body.get("code")
+                if not isinstance(code, str) or not code or len(code) > MAX_CODE:
+                    return self._refuse(400, "password field missing or too long")
+                engine.give_password(code)
+            elif path == "/api/wake":
+                engine.hotkey()
+            else:
+                engine.interrupt()
+            self._send(204)
+
+    return Handler
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--no-window", action="store_true")
+    a = ap.parse_args()
+    setup_logging()
+    url = f"http://{HOST}:{PORT}"
+    if already_running():
+        log.warning("Jarvis is already running at %s; opening its window (close the old one first to restart)", url)
+        if not a.no_window:
+            open_window(url, full=FULLSCREEN)
+        return
+
+    hub = Hub()
+    engine = Engine(hub)
+    server = Server((HOST, PORT), make_handler(hub, engine))
+    threading.Thread(target=engine.run, daemon=True).start()
+    try:
+        keyboard.add_hotkey(HOTKEY, engine.hotkey)
+        log.info("Hotkey: %s", HOTKEY)
+    except Exception:
+        log.exception("Could not register hotkey %s; use the card's button instead", HOTKEY)
+    log.info("Jarvis UI at %s  (Ctrl+C to quit)", url)
+    if not a.no_window:
+        open_window(url, full=FULLSCREEN)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        log.info("Bye")
+
+
+if __name__ == "__main__":
+    main()

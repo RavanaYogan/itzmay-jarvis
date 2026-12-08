@@ -1,0 +1,17 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# local environment and caches
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.python-version
+
+# runtime data, models and logs: large or personal, never published
+data/
+engines/
+finetune/
+logs/

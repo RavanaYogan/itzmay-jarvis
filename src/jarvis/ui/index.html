@@ -1,0 +1,1237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="jarvis-token" content="__JARVIS_TOKEN__"><!-- filled in by the app for this run; sent with every command -->
+<title>Jarvis</title>
+<style>
+  /* black + red sci-fi HUD around the hologram: ringed orb offline, face through a sheet online (Three.js on #holo) */
+  :root {  /* Jarvis: red. Ravana (data-theme="chat"): blue. --rgb is the theme colour the rest is mixed from */
+    --rgb: 255, 43, 43; --red: rgb(var(--rgb)); --red-dim: rgba(var(--rgb), .18); --accent: var(--red);
+    --bg: #040203; --text: #f5e9e9; --muted: #a07e80; --bubble: rgba(70, 10, 12, .6); --field: rgba(20, 5, 6, .85); --danger: #fbbf24;
+    --soft: var(--soft); --soft-2: var(--soft-2); --pill-text: var(--pill-text); --text-hi: var(--text-hi); --scroll: var(--scroll); --holo-bg: #070102;
+    --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+  }
+  :root[data-theme="chat"] {
+    --rgb: 43, 140, 255;
+    --bg: #020306; --text: #e9eef5; --muted: #7e8ea0; --bubble: rgba(10, 30, 70, .6); --field: rgba(5, 10, 20, .85);
+    --soft: #b3d4ff; --soft-2: #c2dcff; --pill-text: #e4eefd; --text-hi: #f4f8ff; --scroll: #14305a; --holo-bg: #01030a;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--text); overflow: hidden;
+    font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  }
+  #holo { position: fixed; inset: 0; width: 100%; height: 100%; display: block; background: var(--holo-bg); }
+  .grid { position: fixed; inset: 0; pointer-events: none; opacity: .5;
+          background: linear-gradient(var(--red-dim) 1px, transparent 1px) 0 0 / 100% 64px,
+                      linear-gradient(90deg, var(--red-dim) 1px, transparent 1px) 0 0 / 64px 100%;
+          -webkit-mask-image: radial-gradient(ellipse at 50% 45%, transparent 30%, #000 85%);
+                  mask-image: radial-gradient(ellipse at 50% 45%, transparent 30%, #000 85%); }
+  .scan { position: fixed; inset: 0; pointer-events: none; mix-blend-mode: multiply;
+          background: repeating-linear-gradient(transparent 0 3px, rgba(0, 0, 0, .28) 3px 5px); }
+
+  /* HUD frame: thin border, corner brackets, readouts */
+  .frame { position: fixed; inset: 14px; pointer-events: none; border: 1px solid var(--red-dim); }
+  .frame i { position: absolute; width: 26px; height: 26px; border: 2px solid var(--red); opacity: .8; }
+  .frame i:nth-child(1) { top: -2px; left: -2px; border-right: 0; border-bottom: 0; }
+  .frame i:nth-child(2) { top: -2px; right: -2px; border-left: 0; border-bottom: 0; }
+  .frame i:nth-child(3) { bottom: -2px; left: -2px; border-right: 0; border-top: 0; }
+  .frame i:nth-child(4) { bottom: -2px; right: -2px; border-left: 0; border-top: 0; }
+  .readout { position: fixed; font: 11px/1.4 var(--mono); letter-spacing: .14em; color: var(--muted); text-transform: uppercase; pointer-events: none; }
+  .readout.bl { left: 28px; bottom: 22px; }
+  .readout.br { right: 28px; bottom: 22px; text-align: right; }
+  .readout b { color: var(--red); font-weight: 400; }
+
+  .card { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; }
+  header { display: flex; align-items: flex-start; justify-content: space-between; padding: 26px 40px 0; }
+  .id { display: flex; align-items: center; gap: 10px; font: 600 15px/1.2 var(--mono); letter-spacing: .3em; text-transform: uppercase; color: var(--soft); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); box-shadow: 0 0 12px var(--red); animation: pulse 2.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .clock { display: none; color: var(--muted); font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: center; line-height: 1.25; letter-spacing: .08em; }
+  .clock b { display: block; color: var(--text); font-size: 1.5em; font-weight: 500; text-shadow: 0 0 16px rgba(var(--rgb), .6); }
+  body.full .clock { display: block; }
+  .model { font: 11px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted);
+           border: 1px solid var(--red-dim); padding: 4px 12px; }
+
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; padding: 0 20px 6px; }
+  .status { font: 600 clamp(18px, 2.8vh, 30px)/1.2 var(--mono); letter-spacing: .3em; text-transform: uppercase;
+            color: var(--soft-2); text-shadow: 0 0 18px rgba(var(--rgb), .9), 0 0 2px #fff; }
+  .detail { min-height: 1.5em; font-size: clamp(12px, 1.7vh, 15px); color: var(--muted); text-align: center; letter-spacing: .04em; }
+
+  /* conversation, voice-assistant style: big clean reply text, your words in a rounded pill */
+  .log {
+    max-height: 30vh; overflow-y: auto; width: min(100%, 880px); margin: 0 auto; padding: 26px 36px 12px;
+    display: flex; flex-direction: column; gap: 18px; scrollbar-width: thin; scrollbar-color: var(--scroll) transparent;
+    -webkit-mask-image: linear-gradient(transparent, #000 26px); mask-image: linear-gradient(transparent, #000 26px);
+  }
+  .empty { margin: auto; color: var(--muted); font: 12px/1.6 var(--mono); letter-spacing: .12em; text-transform: uppercase; text-align: center; }
+  .msg { max-width: 92%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.user {
+    align-self: flex-end; font-style: italic; font-size: clamp(15px, 2.1vh, 19px); color: var(--pill-text);
+    background: rgba(255, 255, 255, .07); border: 1px solid rgba(var(--rgb), .28); padding: 12px 22px; border-radius: 24px;
+  }
+  .msg.bot { align-self: flex-start; font-size: clamp(18px, 2.7vh, 25px); line-height: 1.45; color: var(--text-hi);
+             text-shadow: 0 0 3px #000, 0 0 10px #000, 0 0 22px rgba(0, 0, 0, .9); } /* readable over the face */
+  .msg.user { backdrop-filter: blur(6px); }
+  .msg.note { align-self: center; color: var(--muted); font: 11px/1.4 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+  .msg.action { align-self: flex-start; color: var(--soft-2); font: 12px/1.4 var(--mono); letter-spacing: .06em; padding: 5px 14px;
+                border: 1px solid rgba(var(--rgb), .35); border-radius: 999px; background: rgba(var(--rgb), .08); }
+  .msg.action.fail { color: var(--danger); border-color: rgba(251, 191, 36, .4); background: rgba(251, 191, 36, .06); }
+  form.secret input { letter-spacing: .3em; }
+  form.secret input::placeholder { letter-spacing: normal; color: var(--danger); }
+  .msg.bot.live::after { content: "▌"; color: var(--red); margin-left: 2px; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .thought { align-self: flex-start; max-width: 86%; font-size: 13px; color: var(--muted); }
+  .thought summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; font-family: var(--mono); letter-spacing: .06em; }
+  .thought summary::-webkit-details-marker { display: none; }
+  .thought summary::before { content: "›"; display: inline-block; transition: transform .2s; color: var(--red); }
+  .thought[open] summary::before { transform: rotate(90deg); }
+  .thought.live summary { animation: pulse 1.6s ease-in-out infinite; }
+  .thought .steps { margin: 6px 0 2px 4px; padding-left: 10px; border-left: 1px solid var(--red-dim); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+  .thought .steps b { color: var(--text); font-weight: 600; }
+
+  /* control pill: wake/mic, a message box, close */
+  footer { display: flex; justify-content: center; padding: 10px 28px 40px; }
+  .bar { display: flex; align-items: center; gap: 6px; width: min(100%, 640px); padding: 8px; border-radius: 999px;
+         background: var(--field); border: 1px solid var(--red-dim); box-shadow: 0 10px 40px -10px rgba(var(--rgb), .25); }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+  button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+  .icon { flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center;
+          color: var(--soft); transition: background .2s, color .2s, box-shadow .2s; }
+  .icon:hover { background: rgba(var(--rgb), .12); }
+  .icon svg { width: 21px; height: 21px; }
+  #mic[aria-pressed="true"] { background: var(--red); color: #fff; box-shadow: 0 0 18px rgba(var(--rgb), .7); }
+  #mic .off { display: none; }
+  #mic[aria-pressed="false"] .on { display: none; }
+  #mic[aria-pressed="false"] .off { display: block; }
+  #stop.active { color: #fff; background: rgba(var(--rgb), .35); }
+  form { flex: 1; min-width: 0; display: flex; align-items: center; padding-left: 10px; }
+  input { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; padding: 8px 0; }
+  input:focus-visible { outline: none; }
+  input::placeholder { color: var(--muted); }
+  .send { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--red); color: #fff; }
+  .send svg { width: 16px; height: 16px; }
+  .send:disabled { opacity: .2; cursor: default; }
+
+  @media (max-width: 640px) {  /* the small card window */
+    header { padding: 22px 26px 0; }
+    .readout { display: none; }
+    .log { padding: 20px 22px 8px; }
+    footer { padding: 8px 18px 30px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="holo"></canvas>
+<div class="grid"></div>
+<div class="frame"><i></i><i></i><i></i><i></i></div>
+<div class="readout bl">core <b>online</b> · voice <b id="ro-voice">synth</b></div>
+<div class="readout br" id="ro-state">state <b>starting</b></div>
+
+<main class="card" id="card" data-state="starting">
+  <header>
+    <div class="id"><span class="dot" aria-hidden="true"></span><span id="who">Jarvis</span></div>
+    <div class="clock" id="clock"></div>
+    <span class="model" id="model">connecting</span>
+  </header>
+
+  <section class="stage">
+    <p class="status" id="status" role="status">Getting ready</p>
+    <p class="detail" id="detail"></p>
+  </section>
+
+  <section class="log" id="log" aria-live="polite">
+    <p class="empty" id="empty">Press the hotkey and talk, or type below</p>
+  </section>
+
+  <footer>
+    <div class="bar">
+      <button id="mic" class="icon" aria-pressed="false" aria-label="Wake Jarvis">
+        <svg class="on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        <svg class="off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 9.3V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 4.6 2.5M19 11a7 7 0 0 1-1.2 3.9M5 11a7 7 0 0 0 10.6 6M12 18v3M3 3l18 18"/></svg>
+      </button>
+      <form id="form" autocomplete="off">
+        <input id="input" placeholder="Type, or press the hotkey and talk" aria-label="Message">
+        <button class="send" id="send" type="submit" aria-label="Send" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+      </form>
+      <button id="stop" class="icon" aria-label="Stop or dismiss">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+  </footer>
+</main>
+
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+<script type="module">
+  import * as THREE from "three";
+
+  const $ = (id) => document.getElementById(id);
+  const card = $("card"), log = $("log");
+  const LABEL = { starting: "Getting ready", asleep: "Standby", waking: "Online", listening: "Listening",
+                  thinking: "Processing", speaking: "Speaking", error: "Fault" };
+  // live animation state, written by the events below and read by the render loop
+  const S = { state: "starting", mic: 0, open: 0, env: null, envStart: 0, envDt: 40, eye: .3, mouseX: 0, mouseY: 0, who: "jarvis" };
+  let live = null;
+
+  if (new URLSearchParams(location.search).get("full")) {  // desk display: clock in the header
+    document.body.classList.add("full");
+    const tick = () => {
+      const now = new Date();
+      $("clock").innerHTML = `<b>${now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</b>` +
+        now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+    };
+    tick();
+    setInterval(tick, 10000);
+  }
+
+  // ---------- hologram ----------
+  // Offline: an orange orb of square plates and particles, with Saturn-like rings. Online: its particles fly out (turning
+  // red) and a face presses up through a
+  // red sheet, like a face impression under stretched fabric. The face is the character model (vendor/face.glb),
+  // never drawn directly: each frame an orthographic camera renders its height from the front into a map, and
+  // the sheet, its contour lines and the particles are lifted by that map. Lip sync, blinks and the cursor-
+  // following eyes move the model's own bones, so the sheet follows them. Lips glow while speaking; the irises
+  // glow through the sheet. If the model can't load, the generic MediaPipe face (vendor/face.obj) stands in.
+  const PARAMS = new URLSearchParams(location.search);
+  // each character's colours: face, its highlights, the orb (offline), the orb's highlights, the background.
+  // Jarvis is red with an orange orb; Ravana is the same look in blue with a light blue orb.
+  const THEMES = {
+    jarvis: { face: "#ff2a22", hot: "#ffd6cc", orb: "#ff7a18", orbHot: "#ffd9a6", bg: "#070102" },
+    chat: { face: "#2a8cff", hot: "#cce4ff", orb: "#19c3ff", orbHot: "#b0ecff", bg: "#01030a" },
+  };
+  for (const th of Object.values(THEMES)) for (const k in th) th[k] = new THREE.Color(th[k]);
+  // the live colours every material shares; the render loop blends them between the two themes
+  const RED = THEMES.jarvis.face.clone(), HOT = THEMES.jarvis.hot.clone(), BG = THEMES.jarvis.bg.clone();
+  const ORANGE = THEMES.jarvis.orb.clone(), ORANGE_HOT = THEMES.jarvis.orbHot.clone();
+  const SWITCH_S = 2.6;  // seconds for the face to turn round once and come back as the other character
+  const TILE_ROWS = 24;  // rows of square plates from pole to pole on the orb
+  const FACE_SCALE = .18, FACE_Y = .57, FACE_Z = -4;  // face.obj: centimetres -> scene units
+  const AXES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  const ONLINE = new Set(["waking", "listening", "thinking", "speaking"]);
+  const ORB_R = 1.25, ORB_C = new THREE.Vector3(0, .35, 0), MORPH_S = 2.6;  // orb radius and centre (= face centre); seconds to change form
+  const BALL = .78;  // the ball is this share of ORB_R; the rings keep ORB_R
+  const IMP_N = 512, IMP_S = 4.4;        // height map: pixels, and the square of the scene it covers (units)
+  const SHEET_W = 14, SHEET_H = 10, N_DOTS = 22000, FACE_SHARE = .5;
+  const RINGS = [  // in orb radii. tilt: how the ring plane leans (rad); spin: rad/s; share: part of the ring particles
+    { inner: 1.32, outer: 2.2, tilt: [.42, 0, -.3], spin: .05, bands: true, share: .84 },
+    { inner: 1.1, outer: 1.13, tilt: [1.25, .4, .55], spin: -.3, share: .08 },  // thin rings stay a few pixels wide: 1 px lines shimmer
+    { inner: 2.4, outer: 2.445, tilt: [.47, 0, -.24], spin: .1, dash: 120, share: .08 },
+  ];
+  const GLYPH_RINGS = [  // decoration around the orb (no particles): chain links, twinkling stars, streams of 0s and 1s
+    { kind: "binary", inner: 2.24, outer: 2.36, tilt: [.42, 0, -.3], spin: -.05, alpha: 1.2, seed: 11 },  // just outside the main ring
+    { kind: "stars", inner: 2.5, outer: 2.8, tilt: [.55, 0, .38], spin: .03, alpha: 1.5, seed: 12 },
+    { kind: "chain", inner: 2.86, outer: 2.95, tilt: [.55, 0, .38], spin: -.04, alpha: .7, seed: 13 },
+    { kind: "chain", inner: 1.46, outer: 1.54, tilt: [1.15, .35, .95], spin: .2, alpha: .8, seed: 14 },
+    { kind: "binary", inner: 1.66, outer: 1.78, tilt: [-.95, .2, -.7], spin: -.16, alpha: 1.1, seed: 15 },
+    { kind: "stars", inner: 1.17, outer: 1.32, tilt: [.45, 0, 1.2], spin: .12, alpha: 1.3, seed: 16 },
+  ];
+  const IMP_PARTS = [[/^(face|eyesocket|mouth|teeth)/i, 0], [/^irises/i, 1], [/^sclera/i, .12], [/^pupils/i, 0]];  // drawn, with iris glow
+  const LIP = { width: 1.08, upper: .42, lower: .5, bow: .22, depth: .5 };  // lip shape, in half mouth-widths
+  const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const seeded = (s) => () => {  // small repeatable random generator (mulberry32)
+    s = (s + 0x6D2B79F5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const withAccent = (g) => {  // every drawn part carries a lip-glow value; zero unless painted
+    if (!g.attributes.accent) g.setAttribute("accent", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count), 1));
+    return g;
+  };
+  const TIME = { value: 0 }, LENS = 30;  // shared shader clock; camera field of view (deg)
+
+  async function loadFace() {
+    const text = await (await fetch("./vendor/face.obj")).text(), v = [], idx = [];
+    for (const line of text.split("\n")) {
+      const p = line.trim().split(/\s+/);
+      if (p[0] === "v") v.push((+p[1]) * FACE_SCALE, (+p[2] + FACE_Y) * FACE_SCALE, (+p[3] + FACE_Z) * FACE_SCALE);
+      else if (p[0] === "f") for (let k = 2; k < p.length - 1; k++) idx.push(+p[1].split("/")[0] - 1, +p[k].split("/")[0] - 1, +p[k + 1].split("/")[0] - 1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(v, 3));
+    geo.setIndex(idx);
+    return geo;
+  }
+
+  // lips: the lip bones (mouth corners, upper and lower lip) place a lip shape on the front of the face: as wide
+  // as the mouth, thin at the corners, a slight Cupid's bow. The bones' skin weights spread well past the lips,
+  // so they only place it.
+  function paintLips(mesh) {
+    const g = mesh.geometry, n = g.attributes.position.count, acc = new Float32Array(n);
+    const bone = (name) => mesh.skeleton.bones.find((b) => b.name === name);
+    const [up, low, lc, rc] = ["LipUpperMiddle", "LipLowerMiddle", "lLipCorner", "rLipCorner"].map(bone);
+    if (up && low && lc && rc) {
+      const P = (b) => b.getWorldPosition(new THREE.Vector3()), U = P(up), L = P(low), A = P(lc), B = P(rc);
+      const cx = (A.x + B.x) / 2, half = Math.abs(A.x - B.x) / 2 * LIP.width, mid = (U.y + L.y) / 2, cornerY = (A.y + B.y) / 2;
+      const front = Math.max(U.z, L.z) - LIP.depth * half, v = new THREE.Vector3();
+      for (let i = 0; i < n; i++) {
+        mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld);
+        const s = (v.x - cx) / half;
+        if (Math.abs(s) >= 1 || v.z < front) continue;
+        const dy = (v.y - (mid + (cornerY - mid) * s * s)) / half, fall = 1 - s * s;
+        const edge = dy > 0 ? LIP.upper * Math.pow(fall, .6) * (1 - LIP.bow * Math.exp(-((s / .14) ** 2))) : LIP.lower * Math.pow(fall, .5);
+        acc[i] = smooth(1, .75, Math.abs(dy) / Math.max(edge, 1e-4));  // full inside, softening over the outer quarter
+      }
+    }
+    g.setAttribute("accent", new THREE.BufferAttribute(acc, 1));
+  }
+
+  // height map: R = height above the sheet (0..1 of uRange), G = lip glow, B = iris glow, A = face cover
+  const IMP_U = { uBack: { value: 0 }, uRange: { value: 1.5 }, uFacing: { value: 1 } };  // uFacing: cos of the head's turn
+  const impMaterial = (iris, eye = 0) => new THREE.ShaderMaterial({  // eye: an eyeball part, hidden while the head faces away
+    uniforms: { ...IMP_U, uIris: { value: iris }, uEye: { value: eye } },
+    vertexShader: /* glsl */`
+      #include <common>
+      #include <skinning_pars_vertex>
+      attribute float accent;
+      varying float vZ, vAcc;
+      void main() {
+        #include <begin_vertex>
+        #include <skinbase_vertex>
+        #include <skinning_vertex>
+        #include <project_vertex>
+        vZ = (modelMatrix * vec4(transformed, 1.0)).z;
+        vAcc = accent;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uBack, uRange, uIris, uFacing, uEye;
+      varying float vZ, vAcc;
+      void main() {
+        if (uEye > 0.5 && uFacing < 0.2) discard;  // turned away: the face's skin is open at the back, so the eyeballs would show
+        gl_FragColor = vec4(clamp((vZ - uBack) / uRange, 0.0, 1.0), vAcc, uIris, 1.0);
+      }`,
+  });
+
+  // the sheet's height anywhere: the face's own height where it covers, a soft drape around its edge
+  const HEIGHT_GLSL = /* glsl */`
+    uniform sampler2D uImp;
+    uniform float uImpS, uRange, uPush;
+    float heightAt(vec2 q) {
+      vec2 uv = q / uImpS + 0.5;
+      if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;
+      vec4 h0 = textureLod(uImp, uv, 0.0);
+      float drape = max(textureLod(uImp, uv, 4.0).r * 0.9, textureLod(uImp, uv, 5.5).r * 0.8);
+      return mix(drape, h0.r, h0.a) * uRange * uPush;
+    }`;
+
+  const SHEET_VS = /* glsl */`
+    ${HEIGHT_GLSL}
+    varying vec2 vQ;
+    varying vec3 vN;
+    varying float vH;
+    void main() {
+      vec2 q = position.xy;
+      float h = heightAt(q), e = uImpS / 220.0;
+      float hx = heightAt(q + vec2(e, 0.0)) - heightAt(q - vec2(e, 0.0));
+      float hy = heightAt(q + vec2(0.0, e)) - heightAt(q - vec2(0.0, e));
+      vN = normalize(vec3(-hx, -hy, 2.0 * e));
+      vQ = q;
+      vH = h;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(q, h, 1.0);
+    }`;
+  const SHEET_FS = /* glsl */`
+    uniform sampler2D uImp;
+    uniform vec3 uColor, uHot;
+    uniform float uImpS, uAlpha, uTime, uSpeak, uReveal, uThink, uMic, uScan, uScanY;
+    varying vec2 vQ;
+    varying vec3 vN;
+    varying float vH;
+    float lines(float v) { float d = abs(fract(v - 0.5) - 0.5); return 1.0 - smoothstep(0.0, fwidth(v) * 1.3, d); }
+    void main() {
+      vec3 n = normalize(vN);
+      float r = length(vQ * vec2(1.0, 1.25));
+      float lift = smoothstep(0.02, 0.25, vH);                       // on the face, not the flat sheet
+      float light = max(dot(n, normalize(vec3(-0.45, 0.55, 0.7))), 0.0);
+      float steep = clamp(1.0 - n.z, 0.0, 1.0);
+      float grid = max(lines(vQ.x / 0.11), lines(vQ.y / 0.11));
+      float contour = lines(vH / 0.055) * lift * (1.0 - smoothstep(0.45, 0.85, steep));
+      vec2 uv = vQ / uImpS + 0.5;
+      vec4 imp = (uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0) ? textureLod(uImp, uv, 0.0) : vec4(0.0);
+      float k = 0.015 + light * (0.04 + 0.2 * lift) + steep * 0.22 + grid * mix(0.13, 0.04, lift) + contour * 0.4;
+      k += (1.0 - lift) * (uThink * 0.45 * pow(max(0.0, 0.5 + 0.5 * sin(r * 7.0 - uTime * 5.0)), 6.0) + uMic * 0.3 * grid);
+      float scan = uScan * lift * exp(-abs(vQ.y - uScanY) * 14.0);  // thinking: a bright band scans down the face
+      k += scan * 0.8;
+      float lipEdge = 1.0 - smoothstep(0.0, fwidth(imp.g) * 1.5 + 1e-4, abs(imp.g - 0.5));  // the lips' outline
+      k += imp.g * (0.07 + 0.1 * uSpeak) + lipEdge * (0.16 + 0.12 * uSpeak);  // lips: the face's red, a little brighter as she talks
+      vec3 c = uColor * k + uHot * (imp.b * imp.a * 0.7 + scan * 0.35);
+      float shown = smoothstep(uReveal + 0.25, uReveal - 0.25, r);
+      float wave = exp(-abs(r - uReveal) * 5.0) * step(0.01, uReveal) * (1.0 - smoothstep(4.0, 6.0, uReveal));
+      float vign = 1.0 - smoothstep(2.4, 5.8, r);                     // the sheet fades into the dark
+      gl_FragColor = vec4((c * shown + uHot * wave * 0.2) * vign * uAlpha, 1.0);
+    }`;
+
+  // particles: each has a home on the orb (sphere or a ring) and a spot on the sheet; uMorph flies them between
+  const DOTS_VS = /* glsl */`
+    ${HEIGHT_GLSL}
+    attribute vec4 aOrb, aRnd;  // aOrb: sphere (xyz dir, w -1) or ring (radius, angle, height, ring); aRnd: delay, size, seed
+    uniform float uMorph, uTime, uScale, uAlpha, uMic, uOrbS, uSphereSpin, uBall;
+    uniform vec3 uOrbC, uSpin;
+    uniform mat3 uTilt0, uTilt1, uTilt2;
+    uniform mat4 uSheet;
+    varying float vA, vHot, vMix;
+    float h1(float n) { return fract(sin(n) * 43758.5453); }
+    vec3 orbPos() {
+      if (aOrb.w < 0.0) {
+        float c = cos(uSphereSpin), s = sin(uSphereSpin);
+        return uOrbC + vec3(c * aOrb.x + s * aOrb.z, aOrb.y, c * aOrb.z - s * aOrb.x) * uOrbS * uBall;
+      }
+      float ri = aOrb.w, a = aOrb.y - (ri < 0.5 ? uSpin.x : ri < 1.5 ? uSpin.y : uSpin.z);
+      vec3 p = vec3(cos(a) * aOrb.x, aOrb.z, sin(a) * aOrb.x);
+      p = ri < 0.5 ? uTilt0 * p : ri < 1.5 ? uTilt1 * p : uTilt2 * p;
+      return uOrbC + p * uOrbS;
+    }
+    void main() {
+      float p = smoothstep(aRnd.x, aRnd.x + 0.45, uMorph), fly = sin(p * 3.14159);
+      float h = heightAt(position.xy);
+      vec3 home = (uSheet * vec4(position.xy, h + 0.01, 1.0)).xyz;
+      vec3 swirl = (vec3(h1(aRnd.z * 91.7), h1(aRnd.z * 37.3), h1(aRnd.z * 13.1)) - 0.5) * 1.6;
+      vec3 op = orbPos();
+      vec4 mv = modelViewMatrix * vec4(mix(op, home, p) + swirl * fly, 1.0);
+      gl_Position = projectionMatrix * mv;
+      // on the orb, dots fade out before the ball hides them: no popping at the edge as it turns
+      vec3 toCam = cameraPosition - op, dir = normalize(toCam);
+      float hide;
+      if (aOrb.w < 0.0) hide = 1.0 - smoothstep(-0.05, 0.3, dot(normalize(op - uOrbC), dir));
+      else {
+        vec3 oc = uOrbC - op;
+        float along = dot(oc, dir), miss = length(oc - dir * along);          // the ball sits between dot and camera?
+        hide = along > 0.0 ? 1.0 - smoothstep(0.92, 1.02, miss / (uOrbS * uBall)) : 0.0;
+      }
+      float wave = sin(uTime * (0.5 + aRnd.z * 0.8) + aRnd.z * 50.0);
+      float twinkle = mix(1.0, 0.85 + 0.15 * wave, p);  // steady on the orb, a gentle shimmer on the face
+      float r = length(position.xy * vec2(1.0, 1.25));
+      float onSheet = (0.2 + 0.8 * smoothstep(0.02, 0.25, h)) * (1.0 - smoothstep(2.4, 5.5, r)) * (1.0 + uMic * 0.8);
+      float size = uScale * aRnd.y * (1.0 + fly) / -mv.z;
+      // never smaller than 3 px: dimmer instead, so far-off dots don't shimmer as they move
+      float orbA = (aOrb.w < 0.0 ? 0.35 : 0.6) * (1.0 - hide);  // dim on the ball itself, brighter in the rings
+      vA = (mix(orbA, onSheet * 0.4, p) * twinkle * uAlpha + fly * 0.3) * min(1.0, size / 3.0);
+      vHot = fly;
+      vMix = p;
+      gl_PointSize = max(3.0, size);
+    }`;
+  const DOTS_FS = /* glsl */`
+    uniform vec3 uColor, uHot, uOrbColor, uOrbHot;
+    varying float vA, vHot, vMix;
+    void main() {
+      float r = length(gl_PointCoord - 0.5) * 2.0;
+      float a = pow(max(0.0, 1.0 - r), 1.6);  // soft all the way to the edge (a hard cut-off shimmers on small dots)
+      vec3 base = mix(uOrbColor, uColor, vMix), hot = mix(uOrbHot, uHot, vMix);  // orange on the orb, red on the face
+      gl_FragColor = vec4(mix(base, hot, a * 0.55 + vHot * 0.3) * a * vA, 1.0);
+    }`;
+
+  // orb parts: a faint glowing shell (rim light), rings with Saturn-like bands, and decorative pattern rings
+  const SHELL_VS = /* glsl */`
+    varying float vRim;
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vRim = 1.0 - abs(dot(normalize(normalMatrix * normal), normalize(-mv.xyz)));
+      gl_Position = projectionMatrix * mv;
+    }`;
+  const SHELL_FS = /* glsl */`
+    uniform vec3 uColor, uHot;
+    uniform float uAlpha;
+    varying float vRim;
+    void main() {
+      // clamped: rounding can push the rim a hair below 0 facing the camera, and pow() of a negative is NaN, which
+      // the bloom spreads into whole black frames (the orb's flicker)
+      float rim = clamp(vRim, 0.0, 1.0);
+      gl_FragColor = vec4(mix(uColor, uHot, pow(rim, 6.0) * 0.5) * (0.02 + 0.9 * pow(rim, 2.6)) * uAlpha, 1.0);
+    }`;
+  const RING_VS = /* glsl */`
+    varying vec2 vP;
+    void main() { vP = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+  const RING_FS = /* glsl */`
+    uniform sampler2D uBands;
+    uniform vec3 uColor;
+    uniform float uIn, uOut, uAlpha, uDash, uUseBands;
+    varying vec2 vP;
+    void main() {
+      float t = (length(vP) - uIn) / (uOut - uIn);
+      float b = mix(1.0, texture2D(uBands, vec2(t, 0.5)).r * smoothstep(0.0, 0.03, t) * smoothstep(1.0, 0.97, t), uUseBands);
+      float x = atan(vP.y, vP.x) * uDash / 6.28318, w = fwidth(x);  // soft-edged dashes: no shimmer while spinning
+      float dash = uDash > 0.0 ? 1.0 - smoothstep(0.3 - w, 0.3 + w, abs(fract(x) - 0.7)) : 1.0;
+      gl_FragColor = vec4(uColor * b * dash * uAlpha, 1.0);
+    }`;
+  const GLYPH_FS = /* glsl */`
+    uniform sampler2D uMap;
+    uniform vec3 uColor, uHot;
+    uniform float uIn, uOut, uAlpha, uRepeat, uTime, uTwinkle, uFlow;
+    varying vec2 vP;
+    void main() {
+      float t = (length(vP) - uIn) / (uOut - uIn), a = atan(vP.y, vP.x) / 6.28318 + 0.5, b = fract(a + 0.5);
+      // the pattern, tiled round the ring, smoothly filtered (mipmaps). The angle jumps once around the circle,
+      // so its rate of change comes from whichever of two copies doesn't jump here: no seam, no shimmer.
+      vec2 da = vec2(dFdx(a), dFdy(a)), db = vec2(dFdx(b), dFdy(b)), d = (dot(da, da) < dot(db, db) ? da : db) * uRepeat;
+      vec4 m = textureGrad(uMap, vec2(a * uRepeat, t), vec2(d.x, dFdx(t)), vec2(d.y, dFdy(t)));
+      float twinkle = 0.6 + 0.4 * (0.5 + 0.5 * sin(uTime * 0.9 + m.g / max(m.r, 0.01) * 40.0));  // green = each star's phase
+      float flow = 0.7 + 0.5 * pow(fract(a - uTime * 0.12), 8.0);                  // a soft pulse running round (data)
+      float k = m.r * mix(1.0, twinkle, uTwinkle) * mix(1.0, flow, uFlow);
+      gl_FragColor = vec4(mix(uColor, uHot, clamp(k - 0.6, 0.0, 1.0)) * k * uAlpha, 1.0);
+    }`;
+  const DEPTH =new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 });
+  const glow = (extra) => ({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, ...extra });
+
+  // Find how a bone moves its skin: try each axis as a turn and as a slide, keep the move that best does `want`.
+  // `parts` are the skin pieces (the exporter splits a mesh into one piece per material).
+  function calibrate(parts, bone, want, turn, slide) {
+    if (!bone) return null;
+    let body = null, vi = -1, best = 0;  // the vertex this bone moves the most, in whichever piece holds it
+    for (const m of parts) {
+      const idx = m.skeleton.bones.indexOf(bone), sk = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight;
+      for (let i = 0; idx >= 0 && i < sk.count; i++)
+        for (let c = 0; c < 4; c++)
+          if (sk.getComponent(i, c) === idx && sw.getComponent(i, c) > best) { best = sw.getComponent(i, c); vi = i; body = m; }
+    }
+    if (vi < 0) return null;
+    const at = () => body.getVertexPosition(vi, new THREE.Vector3()).applyMatrix4(body.matrixWorld);
+    const restQ = bone.quaternion.clone(), restP = bone.position.clone(), p0 = at();
+    let pick = null;
+    for (const kind of ["turn", "slide"])
+      for (const a of AXES) {
+        const ax = new THREE.Vector3(...a);
+        if (kind === "turn") bone.quaternion.copy(restQ).multiply(new THREE.Quaternion().setFromAxisAngle(ax, turn));
+        else bone.position.copy(restP).addScaledVector(ax, slide);
+        bone.updateMatrixWorld(true);
+        const score = want(at().sub(p0), p0);
+        if (score > (pick?.score ?? 0)) pick = { kind, axis: ax, amount: kind === "turn" ? turn : slide, score };
+        bone.quaternion.copy(restQ); bone.position.copy(restP); bone.updateMatrixWorld(true);
+      }
+    return pick && { ...pick, bone, restQ, restP, vi, p0 };
+  }
+
+  // Pose a set of bones: each bone gets its rest pose plus every channel's move scaled by its value.
+  function poseBones(channels) {
+    const done = new Set();
+    for (const { cal } of channels) if (cal && !done.has(cal.bone)) {
+      cal.bone.quaternion.copy(cal.restQ); cal.bone.position.copy(cal.restP); done.add(cal.bone);
+    }
+    for (const { cal, value } of channels) {
+      if (!cal || !value) continue;
+      if (cal.kind === "turn") cal.bone.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(cal.axis, cal.amount * value));
+      else cal.bone.position.addScaledVector(cal.axis, cal.amount * value);
+    }
+  }
+
+  async function modelFace(head) {
+    const { GLTFLoader } = await import("./vendor/jsm/loaders/GLTFLoader.js");
+    const gltf = await new GLTFLoader().loadAsync("./vendor/face.glb");
+    const root = gltf.scene, find = (n) => root.getObjectByName(n);
+    const headB = find("head"), jaw = find("lowerJaw"), lEye = find("lEye"), rEye = find("rEye");
+    const low = find("hip") || find("pelvis") || find("neckLower");
+    if (!headB || !jaw || !lEye || !rEye || !low) throw new Error("face bones missing");
+    const world = (o) => o.getWorldPosition(new THREE.Vector3());
+
+    // stand it up: neck->head is "up", head->eyes is "forward"
+    root.updateMatrixWorld(true);
+    const hp = world(headB), up = hp.clone().sub(world(low)).normalize();
+    const fwd = world(lEye).add(world(rEye)).multiplyScalar(.5).sub(hp);
+    fwd.sub(up.clone().multiplyScalar(fwd.dot(up))).normalize();
+    const basis = new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, fwd), up, fwd);
+    root.quaternion.premultiply(new THREE.Quaternion().setFromRotationMatrix(basis).invert());
+    root.updateMatrixWorld(true);
+
+    // only the face goes into the height map: skin, mouth, teeth and eyes. Hair, lashes and body stay hidden.
+    const meshes = [];
+    root.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    const skin = [];  // the skin pieces the face rig is measured on (by their original material names)
+    for (const m of meshes) {
+      const name = m.material.name || m.name, part = IMP_PARTS.find(([re]) => re.test(name));
+      m.frustumCulled = false;  // skinned bounds don't follow the bones
+      if (m.isSkinnedMesh && /^(torso|face|arms|legs|eyesocket|mouth)/i.test(name)) skin.push(m);
+      if (!part) { m.visible = false; continue; }
+      if (/^face/i.test(name) && m.isSkinnedMesh) paintLips(m);
+      else withAccent(m.geometry);
+      m.material = impMaterial(part[1], /^(irises|sclera|pupils|eyemoisture)/i.test(name) ? 1 : 0);
+    }
+    if (!skin.length) throw new Error("no skin pieces found");
+
+    // head size from the skin above the head bone
+    const hy = world(headB).y, hx = world(headB).x, v = new THREE.Vector3(), box = new THREE.Box3();
+    for (const m of skin) {
+      const bp = m.geometry.attributes.position;
+      for (let i = 0; i < bp.count; i += 3) {
+        m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld);
+        if (v.y > hy - .02) box.expandByPoint(v);
+      }
+    }
+    const h = box.max.y - hy, fullHead = h * 1.32;
+
+    // face rig: how each bone moves, measured on the mesh itself
+    const B = (n) => find(n);
+    const upward = (d) => d.y, downward = (d) => -d.y, forward = (d) => d.z, outward = (d, p) => Math.sign(p.x - hx) * d.x;
+    const T = .06, SL = h * .01;  // full lip move: a small turn (rad) or ~2 mm slide (model units)
+    const cal = {
+      jaw: calibrate(skin, jaw, downward, .16, 0),
+      lift: ["LipUpperMiddle", "lLipUpperInner", "rLipUpperInner", "lLipUpperOuter", "rLipUpperOuter"].map((n) => calibrate(skin, B(n), upward, T, SL)),
+      poutL: ["LipLowerMiddle", "lLipLowerInner", "rLipLowerInner", "lLipLowerOuter", "rLipLowerOuter"].map((n) => calibrate(skin, B(n), forward, T, SL)),
+      poutU: ["LipUpperMiddle", "lLipUpperInner", "rLipUpperInner"].map((n) => calibrate(skin, B(n), forward, T, SL)),
+      corner: ["lLipCorner", "rLipCorner"].map((n) => calibrate(skin, B(n), outward, T, SL)),
+    };
+    // blink: scale the middle upper lid's move so it just meets the lower lid; inner/outer lids follow the same scale
+    const lids = [];
+    for (const side of ["l", "r"]) {
+      const lower = calibrate(skin, B(side + "EyelidLower"), upward, T, SL);
+      const main = calibrate(skin, B(side + "EyelidUpper"), downward, .3, SL);
+      let k = 1;
+      if (main && lower) k = Math.min(4, ((main.p0.y - lower.p0.y) / main.score) * .95);
+      for (const c of [main, calibrate(skin, B(side + "EyelidUpperInner"), downward, .3, SL), calibrate(skin, B(side + "EyelidUpperOuter"), downward, .3, SL)])
+        if (c) { c.amount *= k; lids.push(c); }
+    }
+    console.log("rig", JSON.stringify({ jaw: cal.jaw?.axis, lift: cal.lift.filter(Boolean).length, pout: cal.poutL.filter(Boolean).length,
+      corner: cal.corner.filter(Boolean).length, lids: lids.length }));
+
+    // scale so the head is 3.3 units tall, centred on the face
+    const s = 3.3 / fullHead, centre = new THREE.Vector3((box.min.x + box.max.x) / 2, box.max.y - fullHead / 2, (box.min.z + box.max.z) / 2);
+    const holder = new THREE.Group();
+    holder.add(root);
+    holder.scale.setScalar(s);
+    holder.position.copy(centre).multiplyScalar(-s);
+    head.add(holder);
+    head.updateMatrixWorld(true);
+
+    // looking: neck and head share the turn, the eyes add their own on top. Each bone turns in world axes
+    // (yaw = left/right, pitch = up/down) converted into its own space, measured once at rest.
+    const lookers = [["neckUpper", .35], ["head", .65], ["lEye", 0], ["rEye", 0]].map(([n, share]) => {
+      const b = find(n);
+      if (!b) return null;
+      const parentQ = b.parent.getWorldQuaternion(new THREE.Quaternion());
+      return { b, share, eye: n.endsWith("Eye"), rest: b.quaternion.clone(), parentQ, parentQi: parentQ.clone().invert() };
+    }).filter(Boolean);
+    const qw = new THREE.Quaternion(), e = new THREE.Euler(0, 0, 0, "YXZ");
+
+    return {
+      zFront: (box.max.z - centre.z) * s + head.position.z,  // tip of the nose
+      debug: () => lookers.map((L) => `${L.b.name}:${(L.b.quaternion.angleTo(L.rest) * 57.3).toFixed(1)}deg`).join(" "),
+      look(yaw, pitch, eyeYaw, eyePitch) {
+        for (const L of lookers) {
+          e.set(L.eye ? eyePitch : pitch * L.share, L.eye ? eyeYaw : yaw * L.share, 0);
+          qw.setFromEuler(e);
+          L.b.quaternion.copy(L.parentQi).multiply(qw).multiply(L.parentQ).multiply(L.rest);
+        }
+      },
+      pose([open, round, wide], blink) {
+        const ch = [{ cal: cal.jaw, value: open * .8 }];
+        for (const c of cal.lift) ch.push({ cal: c, value: .12 * open + .35 * wide });
+        for (const c of cal.poutL) ch.push({ cal: c, value: .3 * round });
+        for (const c of cal.poutU) ch.push({ cal: c, value: .2 * round });
+        for (const c of cal.corner) ch.push({ cal: c, value: .5 * wide - .4 * round });
+        for (const c of lids) ch.push({ cal: c, value: blink });
+        poseBones(ch);
+      },
+    };
+  }
+
+  // stand-in: the generic face, jaw by rotating the lower face's vertices
+  async function meshFace(head) {
+    const faceGeo = withAccent(await loadFace());
+    const pos = faceGeo.attributes.position, base = Float32Array.from(pos.array), group = new THREE.Group();
+    group.add(new THREE.Mesh(faceGeo, impMaterial(0)));
+    head.add(group);
+    const N_V = pos.count, jawW = new Float32Array(N_V);
+    const mid = (base[13 * 3 + 1] + base[14 * 3 + 1]) / 2, HY = (FACE_Y - 1) * FACE_SCALE, HZ = FACE_Z * FACE_SCALE;
+    for (let i = 0; i < N_V; i++)
+      jawW[i] = Math.min(1, Math.max(0, (mid - base[i * 3 + 1]) / .05)) * Math.min(1, Math.max(0, (1.35 - Math.abs(base[i * 3])) / .6));
+    faceGeo.computeBoundingBox();
+    return {
+      zFront: faceGeo.boundingBox.max.z + head.position.z,
+      look(yaw, pitch) { group.rotation.set(pitch, yaw, 0, "YXZ"); },
+      pose([open]) {
+        for (let i = 0; i < N_V; i++) {
+          let y = base[i * 3 + 1], z = base[i * 3 + 2];
+          if (jawW[i] > 0) {
+            const th = open * .2 * jawW[i], c = Math.cos(th), s = Math.sin(th), dy = y - HY, dz = z - HZ;
+            y = HY + dy * c - dz * s; z = HZ + dy * s + dz * c;
+          }
+          pos.setXYZ(i, base[i * 3], y, z);
+        }
+        pos.needsUpdate = true;
+      },
+    };
+  }
+
+  // brightness across the main ring, inner to outer edge: faint inner ring, bright wide ring, a dark gap, outer ring
+  function ringBands() {
+    const N = 512, b = new Float32Array(N), rng = seeded(3);
+    let wob = 0;
+    for (let i = 0; i < N; i++) {
+      const t = i / (N - 1);
+      wob = wob * .8 + (rng() - .5) * .5;
+      const base = t < .22 ? .22 + t : t < .6 ? .9 : t < .66 ? .03 : t < .94 ? .55 : .2;
+      b[i] = Math.max(0, Math.min(1, base * (.8 + wob * .5 + .15 * Math.sin(t * 160))));
+    }
+    return b;
+  }
+
+  function glowTexture(stops) {  // the orb's glowing core: [colour at the centre, at .18, at .45, at the edge]
+    const c = document.createElement("canvas");
+    c.width = c.height = 256;
+    const g = c.getContext("2d"), grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+    [0, .18, .45, 1].forEach((at, i) => grd.addColorStop(at, stops[i]));
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 256, 256);
+    return new THREE.CanvasTexture(c);
+  }
+
+  // one tile of a decorative ring's pattern (white on black), repeated round the ring
+  function glyphTexture(kind, seed) {
+    const rng = seeded(seed), c = document.createElement("canvas"), g = c.getContext("2d");
+    c.width = kind === "chain" ? 512 : 2048;
+    c.height = kind === "stars" ? 128 : 64;
+    const W = c.width, H = c.height;
+    g.fillStyle = "#000";
+    g.fillRect(0, 0, W, H);
+    if (kind === "chain") {  // a link seen face-on, then one edge-on, overlapping; drawn again across the seam
+      g.strokeStyle = g.fillStyle = "#fff";
+      g.lineWidth = 9;
+      for (const dx of [-W, 0, W]) {
+        g.beginPath();
+        g.roundRect(128 - 145 + dx, H / 2 - 22, 290, 44, 22);
+        g.stroke();
+        g.fillRect(384 - 145 + dx, H / 2 - 6, 290, 12);
+      }
+    } else if (kind === "stars") {  // four-point sparkles and dots; green carries each one's twinkle phase
+      for (let i = 0; i < 130; i++) {
+        const x = 20 + rng() * (W - 40), y = 14 + rng() * (H - 28), r = 4 + rng() ** 2 * 20;
+        g.fillStyle = `rgb(255,${Math.floor(rng() * 255)},0)`;
+        g.beginPath();
+        if (r > 7) {
+          g.moveTo(x, y - r);
+          g.quadraticCurveTo(x, y, x + r, y); g.quadraticCurveTo(x, y, x, y + r);
+          g.quadraticCurveTo(x, y, x - r, y); g.quadraticCurveTo(x, y, x, y - r);
+        } else g.arc(x, y, r * .45, 0, Math.PI * 2);
+        g.fill();
+      }
+    } else {  // 0s and 1s in groups of eight, some brighter than others
+      g.font = "bold 44px Consolas, 'Cascadia Mono', monospace";
+      g.textBaseline = "middle";
+      for (let x = 10; x + 26 < W; x += 22)
+        for (let k = 0; k < 8 && x + 26 < W; k++, x += 26) {
+          g.fillStyle = `rgba(255,255,255,${.45 + rng() * .55})`;
+          g.fillText(rng() < .5 ? "0" : "1", x, H / 2 + 2);
+        }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();  // stays crisp on rings seen at a slant
+    return { tex, aspect: W / H };
+  }
+
+  // the orb's surface: rows of square plates with gaps, some brighter, a few loose ones drifting out and back
+  const TILE_VS = /* glsl */`
+    attribute vec4 aTile;  // brightness, how far it drifts out, drift speed, phase
+    uniform float uTime;
+    varying vec2 vUv;
+    varying float vK, vRim, vY;
+    void main() {
+      vec3 n = normalize(instanceMatrix[2].xyz);
+      vec4 p = instanceMatrix * vec4(position, 1.0);
+      p.xyz += n * aTile.y * (0.5 + 0.5 * sin(uTime * aTile.z + aTile.w));
+      vec4 wp = modelMatrix * p;
+      vRim = 1.0 - abs(dot(normalize(mat3(modelMatrix) * n), normalize(cameraPosition - wp.xyz)));
+      vUv = uv;
+      vK = aTile.x;
+      vY = n.y;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`;
+  const TILE_FS = /* glsl */`
+    uniform vec3 uColor, uHot;
+    uniform float uAlpha, uTime;
+    varying vec2 vUv;
+    varying float vK, vRim, vY;
+    void main() {
+      float e = max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)) * 2.0, w = fwidth(e);
+      float edge = smoothstep(0.78 - w, 0.78 + w, e) * (1.0 - smoothstep(1.0 - w, 1.0, e));  // a bright frame round each plate
+      float sweep = exp(-abs(vY - sin(uTime * 0.5)) * 6.0);                                 // a soft band of light gliding up and down
+      float k = ((0.16 + edge * 0.85) * (0.55 + 0.6 * vRim) + sweep * 0.25) * vK;
+      gl_FragColor = vec4(mix(uColor, uHot, clamp(edge * vK - 0.5, 0.0, 1.0)) * k * uAlpha, 1.0);
+    }`;
+  function makeTiles() {
+    const rng = seeded(21), step = Math.PI / TILE_ROWS, mats = [], data = [];
+    for (let i = 0; i < TILE_ROWS; i++) {
+      const lat = -Math.PI / 2 + (i + .5) * step, n = Math.max(1, Math.round(2 * Math.PI * Math.cos(lat) / step));
+      for (let j = 0; j < n; j++) {
+        if (rng() < .14) continue;  // missing plates
+        const lon = (j + (i % 2) * .5) / n * Math.PI * 2, size = ORB_R * step * (.62 + rng() * .22);
+        const nrm = new THREE.Vector3(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon));
+        const east = new THREE.Vector3(-Math.sin(lon), 0, Math.cos(lon)), north = new THREE.Vector3().crossVectors(east, nrm);
+        mats.push(new THREE.Matrix4().makeBasis(east, north, nrm).scale(new THREE.Vector3(size, size, size))
+          .setPosition(nrm.multiplyScalar(ORB_R * 1.008)));
+        data.push(.45 + rng() * .55, rng() < .08 ? ORB_R * (.06 + rng() * .12) : 0, .6 + rng() * 1.2, rng() * 6.283);
+      }
+    }
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.setAttribute("aTile", new THREE.InstancedBufferAttribute(new Float32Array(data), 4));
+    const u = { uColor: { value: ORANGE }, uHot: { value: ORANGE_HOT }, uAlpha: { value: 1 }, uTime: TIME };
+    const mesh = new THREE.InstancedMesh(geo, new THREE.ShaderMaterial(glow({ uniforms: u, vertexShader: TILE_VS, fragmentShader: TILE_FS,
+      side: THREE.DoubleSide })), mats.length);
+    mats.forEach((x, i) => mesh.setMatrixAt(i, x));
+    mesh.frustumCulled = false;
+    return { mesh, u };
+  }
+
+  function makeOrb(scene) {
+    const group = new THREE.Group(), body = new THREE.Group();
+    group.position.copy(ORB_C);
+    group.add(body);
+    scene.add(group);
+    // the ball: square plates and particles (the particles are in makeDots), a faint rim glow and a glowing core
+    const shellU = { uColor: { value: ORANGE }, uHot: { value: ORANGE_HOT }, uAlpha: { value: 1 } };
+    const cores = [  // Jarvis's orange core and Ravana's blue one, cross-faded with the theme
+      ["rgba(255,240,220,1)", "rgba(255,150,60,.75)", "rgba(255,110,30,.22)", "rgba(255,90,20,0)"],
+      ["rgba(225,245,255,1)", "rgba(60,190,255,.75)", "rgba(30,150,255,.22)", "rgba(20,120,255,0)"],
+    ].map((stops) => new THREE.Sprite(new THREE.SpriteMaterial(glow({ map: glowTexture(stops), depthTest: false }))));
+    const tiles = makeTiles();
+    body.add(new THREE.Mesh(new THREE.SphereGeometry(ORB_R * .985, 64, 32), DEPTH),  // hides the far side of the ball and rings
+             new THREE.Mesh(new THREE.SphereGeometry(ORB_R, 96, 48), new THREE.ShaderMaterial(glow({ uniforms: shellU, vertexShader: SHELL_VS, fragmentShader: SHELL_FS }))),
+             tiles.mesh);
+    group.add(...cores);
+    const b = ringBands(), px = new Uint8Array(b.length * 4);
+    b.forEach((v, i) => px.fill(Math.round(v * 255), i * 4, i * 4 + 4));
+    const bandTex = new THREE.DataTexture(px, b.length, 1);
+    bandTex.magFilter = bandTex.minFilter = THREE.LinearFilter;
+    bandTex.needsUpdate = true;
+    const u = { uOrbC: { value: ORB_C }, uOrbS: { value: ORB_R }, uBall: { value: BALL }, uSpin: { value: new THREE.Vector3() }, uSphereSpin: { value: 0 } };
+    const rings = RINGS.map((R, i) => {
+      const tilt = new THREE.Group();
+      tilt.rotation.set(...R.tilt);
+      const mat = new THREE.ShaderMaterial(glow({
+        uniforms: { uBands: { value: bandTex }, uColor: { value: ORANGE }, uIn: { value: R.inner * ORB_R }, uOut: { value: R.outer * ORB_R },
+                    uAlpha: { value: 1 }, uDash: { value: R.dash || 0 }, uUseBands: { value: R.bands ? 1 : 0 } },
+        vertexShader: RING_VS, fragmentShader: RING_FS, side: THREE.DoubleSide }));
+      const mesh = new THREE.Mesh(new THREE.RingGeometry(R.inner * ORB_R, R.outer * ORB_R, 256, 1).rotateX(-Math.PI / 2), mat);
+      tilt.add(mesh);
+      group.add(tilt);
+      u["uTilt" + i] = { value: new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromEuler(tilt.rotation)) };
+      return { R, tilt, mesh, mat, spin: 0 };
+    });
+    const glyphs = GLYPH_RINGS.map((R) => {
+      const { tex, aspect } = glyphTexture(R.kind, R.seed), width = (R.outer - R.inner) * ORB_R;
+      const tilt = new THREE.Group();
+      tilt.rotation.set(...R.tilt);
+      const mat = new THREE.ShaderMaterial(glow({
+        uniforms: { uMap: { value: tex }, uColor: { value: ORANGE }, uHot: { value: ORANGE_HOT }, uIn: { value: R.inner * ORB_R },
+                    uOut: { value: R.outer * ORB_R }, uAlpha: { value: 1 }, uTime: TIME,
+                    uRepeat: { value: Math.max(1, Math.round(Math.PI * (R.inner + R.outer) * ORB_R / (width * aspect))) },  // keeps the pattern unstretched
+                    uTwinkle: { value: 0 }, uFlow: { value: R.kind === "binary" ? 1 : 0 } },  // stars don't twinkle: steady sparkles
+        vertexShader: RING_VS, fragmentShader: GLYPH_FS, side: THREE.DoubleSide }));
+      const mesh = new THREE.Mesh(new THREE.RingGeometry(R.inner * ORB_R, R.outer * ORB_R, 384, 1).rotateX(-Math.PI / 2), mat);
+      tilt.add(mesh);
+      group.add(tilt);
+      return { R, tilt, mesh, mat, spin: 0 };
+    });
+    return {
+      u,
+      update(dt, t, alpha, speed, tint) {  // alpha: 1 = orb, 0 = gone; speed: spin multiplier; tint: 0 Jarvis .. 1 Ravana
+        const breathe = 1 + Math.sin(t * 1.3) * .012, s = breathe * (1 + (1 - alpha) * .35);  // swells as it dissolves
+        u.uOrbS.value = ORB_R * s;
+        group.visible = alpha > .01;
+        body.scale.setScalar(s * BALL);
+        body.rotation.y = (u.uSphereSpin.value += dt * .12 * speed);
+        shellU.uAlpha.value = alpha * .3;
+        tiles.u.uAlpha.value = alpha * .85;
+        cores.forEach((core, i) => {
+          core.material.opacity = alpha * (.45 + .05 * Math.sin(t * 1.2)) * (i ? tint : 1 - tint);  // slow, gentle glow
+          core.scale.setScalar(ORB_R * BALL * 1.7 * s);
+        });
+        rings.forEach((r, i) => {
+          r.mat.uniforms.uAlpha.value = alpha * (r.R.bands ? .2 : .6);
+          r.spin += dt * r.R.spin * speed;
+          r.mesh.rotation.y = r.spin;
+          r.tilt.scale.setScalar(1 + (1 - alpha) * .35);  // the rings don't breathe: rescaling thin lines every frame shimmers
+          u.uSpin.value.setComponent(i, r.spin);
+        });
+        for (const r of glyphs) {
+          r.mat.uniforms.uAlpha.value = alpha * r.R.alpha;
+          r.spin += dt * r.R.spin * speed;
+          r.mesh.rotation.y = r.spin;
+          r.tilt.scale.setScalar(1 + (1 - alpha) * .35);
+        }
+      },
+    };
+  }
+
+  function makeSheet(impTexture) {
+    const u = { uImp: { value: impTexture }, uImpS: { value: IMP_S }, uRange: IMP_U.uRange, uPush: { value: 0 }, uTime: TIME,
+                uColor: { value: RED }, uHot: { value: HOT }, uAlpha: { value: 0 }, uSpeak: { value: 0 }, uReveal: { value: 0 },
+                uThink: { value: 0 }, uMic: { value: 0 }, uScan: { value: 0 }, uScanY: { value: 0 } };
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(SHEET_W, SHEET_H, 420, 300),
+      new THREE.ShaderMaterial(glow({ uniforms: u, vertexShader: SHEET_VS, fragmentShader: SHEET_FS })));
+    mesh.frustumCulled = false;  // the vertices are lifted in the shader
+    mesh.position.copy(ORB_C);
+    return { mesh, u };
+  }
+
+  // Particle homes: most on the face, the rest spread over the sheet. The face's share comes from the sphere
+  // (top of the face from the top of the sphere), the sheet's from the rings; the face forms first.
+  function makeDots(sheet, orbU) {
+    const rng = seeded(7), nFace = Math.round(N_DOTS * FACE_SHARE), homes = [];
+    for (let k = 0; k < N_DOTS; k++) {
+      let x, y;
+      if (k < nFace) do { x = (rng() - .5) * 3.8; y = (rng() - .5) * 4.3; } while ((x / 1.9) ** 2 + (y / 2.15) ** 2 > 1);
+      else { const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * 5.6; x = Math.cos(a) * r; y = Math.sin(a) * r * .8; }
+      homes.push([x, y]);
+    }
+    const all = homes.slice(0, nFace).sort((a, b) => b[1] - a[1]).concat(homes.slice(nFace));
+    const pos = new Float32Array(N_DOTS * 3), orb = new Float32Array(N_DOTS * 4), rnd = new Float32Array(N_DOTS * 4), bands = ringBands();
+    all.forEach(([x, y], k) => {
+      pos[k * 3] = x; pos[k * 3 + 1] = y;
+      if (k < nFace) {  // Fibonacci sphere, top to bottom
+        const yy = 1 - 2 * (k + .5) / nFace, rr = Math.sqrt(1 - yy * yy), a = k * 2.39996323;
+        orb.set([Math.cos(a) * rr, yy, Math.sin(a) * rr, -1], k * 4);
+      } else {
+        let ri = 0, pick = rng();
+        while (ri < RINGS.length - 1 && (pick -= RINGS[ri].share) > 0) ri++;
+        const R = RINGS[ri];
+        let t;
+        do t = rng(); while (R.bands && rng() > bands[Math.floor(t * (bands.length - 1))]);
+        orb.set([R.inner + t * (R.outer - R.inner), rng() * Math.PI * 2, (rng() - .5) * .02, ri], k * 4);
+      }
+      rnd.set([.42 * Math.min(1, Math.hypot(x, y) / 5.6) + rng() * .12, .6 + rng() * .8, rng(), 0], k * 4);
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("aOrb", new THREE.BufferAttribute(orb, 4));
+    geo.setAttribute("aRnd", new THREE.BufferAttribute(rnd, 4));
+    const su = sheet.u;
+    const u = { ...orbU, uImp: su.uImp, uImpS: su.uImpS, uRange: su.uRange, uPush: su.uPush, uSheet: { value: sheet.mesh.matrixWorld },
+                uMorph: { value: 0 }, uTime: TIME, uScale: { value: 1 }, uAlpha: { value: 0 }, uMic: su.uMic, uColor: { value: RED }, uHot: { value: HOT },
+                uOrbColor: { value: ORANGE }, uOrbHot: { value: ORANGE_HOT } };
+    const points = new THREE.Points(geo, new THREE.ShaderMaterial(glow({ uniforms: u, vertexShader: DOTS_VS, fragmentShader: DOTS_FS })));
+    points.frustumCulled = false;
+    return { points, u };
+  }
+
+  async function makeBloom(scene, camera) {
+    try {
+      const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }] = await Promise.all([
+        import("./vendor/jsm/postprocessing/EffectComposer.js"), import("./vendor/jsm/postprocessing/RenderPass.js"),
+        import("./vendor/jsm/postprocessing/UnrealBloomPass.js"), import("./vendor/jsm/postprocessing/OutputPass.js")]);
+      const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+      composer.setPixelRatio(renderer.getPixelRatio());
+      composer.addPass(new RenderPass(scene, camera));
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), .3, .4, .06));  // low threshold: dots don't pop in and out of the glow
+      composer.addPass(new OutputPass());
+      return composer;
+    } catch (e) {
+      console.warn("bloom off:", e);
+      return null;
+    }
+  }
+
+  let renderer = null;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas: $("holo"), antialias: true });
+  } catch (e) {
+    console.error("No WebGL, hologram off", e);
+  }
+
+  async function startHolo() {
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.LinearSRGBColorSpace;  // the shaders write display colours directly
+    renderer.setClearColor(BG, 1);
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(LENS, 1, .1, 200);
+
+    // the face lives in its own scene; an orthographic camera looks at it from the front into the height map
+    const impScene = new THREE.Scene(), impCam = new THREE.OrthographicCamera(-IMP_S / 2, IMP_S / 2, IMP_S / 2, -IMP_S / 2, .1, 20);
+    impCam.position.set(ORB_C.x, ORB_C.y, 10);
+    const imp = new THREE.WebGLRenderTarget(IMP_N, IMP_N, { type: THREE.HalfFloatType, generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
+    const head = new THREE.Group();
+    head.position.copy(ORB_C);
+    impScene.add(head);
+
+    const orb = makeOrb(scene), sheet = makeSheet(imp.texture), dots = makeDots(sheet, orb.u);
+    scene.add(sheet.mesh, dots.points);
+    const composer = await makeBloom(scene, camera);
+
+    let face = null;
+    (async () => {
+      try {
+        face = await modelFace(head);
+      } catch (e) {
+        console.warn("face.glb not used, falling back to the generic face:", e);
+        face = await meshFace(head);
+      }
+      IMP_U.uBack.value = ORB_C.z - .05;                       // the flat sheet sits at the middle of the head
+      IMP_U.uRange.value = face.zFront - IMP_U.uBack.value + .02;
+    })().catch((e) => console.error("No face", e));
+
+    const clock = new THREE.Clock(), mouth = [0, 0, 0], look = { yaw: 0, pitch: 0, eyeYaw: 0, eyePitch: 0 };
+    const STILL = PARAMS.has("still");  // ?still=1: no blinks, forms at once (screenshots)
+    let blink = 0, blinkAt = 2, lids = 0, morph = 0, think = 0, lean = 1, zoom = .25, zoomTo = .25;
+    // switching character: the face turns round once while it sinks into the sheet (red) and rises out again in
+    // the other character's colours (blue). His own model, when it arrives, swaps in at the half turn, fully sunk.
+    let tint = 0, tintFrom = 0, goal = 0, turn = null, sag = 1;
+    const blend = (key) => (c) => c.lerpColors(THEMES.jarvis[key], THEMES.chat[key], tint);
+    const SHARED = [[RED, "face"], [HOT, "hot"], [ORANGE, "orb"], [ORANGE_HOT, "orbHot"], [BG, "bg"]].map(([c, k]) => [c, blend(k)]);
+
+    function animateFace(dt, t, st, ease) {
+      // lip sync: frames start when the sound is actually heard (the server sends the speaker's delay)
+      let target = [0, 0, 0];
+      if (S.env) {
+        const i = Math.floor((performance.now() - S.envStart) / S.envDt);
+        if (i >= S.env.length) S.env = null;
+        else if (i >= 0) target = S.env[i];
+      }
+      for (let k = 0; k < 3; k++) mouth[k] += (target[k] - mouth[k]) * ease(target[k] > mouth[k] ? 45 : 20);
+      S.open = mouth[0];
+      // blink every few seconds (quick close, slower open)
+      if (t > blinkAt && !STILL) { blink = 1; blinkAt = t + 2.5 + Math.random() * 4; }
+      blink = Math.max(0, blink - dt * 7);
+      const wide = st === "listening" ? -.12 : 0;  // attentive: lids a little higher while listening
+      lids += ((blink > .5 ? (1 - blink) * 2 : blink * 2) + wide - lids) * .5;
+      face.pose(mouth, lids);
+      // look at the cursor: eyes get there first, the head follows more slowly; a little idle drift on top.
+      // Listening: looks straight at you (only a little toward the cursor). Thinking: looks away.
+      // Speaking: small nods.
+      let yaw = S.mouseX * .5 + Math.sin(t * .35) * .04, pitch = S.mouseY * .32 + Math.sin(t * .23) * .02;
+      let eyeYaw = S.mouseX * .32, eyePitch = S.mouseY * .2;
+      if (st === "listening") { yaw = S.mouseX * .18 + Math.sin(t * .35) * .015; pitch = S.mouseY * .12 - .02; eyeYaw = S.mouseX * .12; eyePitch = S.mouseY * .08; }
+      if (st === "thinking") { yaw = .28 + Math.sin(t * .35) * .04; pitch = -.12; eyeYaw = .2; eyePitch = -.15; }
+      if (st === "speaking") pitch += .05 * mouth[0];
+      look.yaw += (yaw - look.yaw) * ease(4); look.pitch += (pitch - look.pitch) * ease(4);
+      look.eyeYaw += (eyeYaw - look.eyeYaw) * ease(14); look.eyePitch += (eyePitch - look.eyePitch) * ease(14);
+      face.look(look.yaw, look.pitch, look.eyeYaw, look.eyePitch);
+    }
+
+    function frame() {
+      requestAnimationFrame(frame);
+      const dt = Math.min(clock.getDelta(), .05), t = clock.elapsedTime, st = S.state;
+      const ease = (rate) => 1 - Math.exp(-dt * rate);  // frame-rate independent smoothing
+      TIME.value = t;
+      // orb <-> face: the particles leave the orb, the face pushes up through the sheet, a ripple reveals it
+      const want = face && ONLINE.has(st) ? 1 : 0;
+      morph = STILL ? want : morph + Math.sign(want - morph) * Math.min(Math.abs(want - morph), dt / MORPH_S);
+      const who = S.who === "jarvis" ? 0 : 1;
+      if (who !== goal) {  // character changed: turn the face round if it's showing, else just fade the colours
+        tintFrom = tint; goal = who;
+        turn = face && morph > .5 && !STILL ? 0 : null;
+      }
+      if (turn !== null) {
+        turn = Math.min(1, turn + dt / SWITCH_S);
+        const e = smooth(0, 1, turn);
+        head.rotation.y = e * Math.PI * 2;
+        IMP_U.uFacing.value = Math.cos(head.rotation.y);
+        sag = 1 - .97 * Math.sin(Math.PI * turn) ** 2;  // sinks into the sheet as it turns, rises again as the other one
+        tint = tintFrom + (goal - tintFrom) * smooth(.35, .65, e);  // the colour changes while the back of the head faces you
+        if (turn >= 1) { turn = null; head.rotation.y = 0; sag = 1; IMP_U.uFacing.value = 1; }
+      } else tint = STILL ? goal : tint + (goal - tint) * ease(3);
+      for (const [c, set] of SHARED) set(c);
+      const theme = tint > .5 ? "chat" : "jarvis";
+      if (document.documentElement.dataset.theme !== theme) document.documentElement.dataset.theme = theme;
+      orb.update(dt, t, 1 - smooth(0, .55, morph), st === "starting" ? 3 : 1, tint);
+      think += ((st === "thinking" ? 1 : 0) - think) * ease(3);
+      const su = sheet.u;
+      su.uAlpha.value = smooth(.3, .8, morph) * (st === "error" ? .4 : 1);
+      lean += ((st === "listening" ? 1.08 : 1) - lean) * ease(3);  // listening: the face leans in a little
+      su.uPush.value = smooth(.45, 1, morph) * lean * sag;
+      su.uReveal.value = smooth(.3, 1, morph) * 7;
+      su.uThink.value = think;
+      su.uScan.value = think;
+      su.uScanY.value = 2.1 - ((t / 1.6) % 1) * 4.4;  // crown to chin every 1.6 s
+      su.uSpeak.value = mouth[0];
+      su.uMic.value = S.mic;
+      dots.u.uMorph.value = morph;
+      dots.u.uAlpha.value = smooth(0, 1.2, t) * (st === "error" ? .4 : 1);
+      dots.u.uScale.value = .022 * renderer.domElement.height / (2 * Math.tan(LENS / 2 * Math.PI / 180));
+      sheet.mesh.rotation.set(S.mouseY * .07 * morph, S.mouseX * .1 * morph, 0);  // a little parallax toward the cursor
+      zoom += (zoomTo - zoom) * ease(8);
+      place(smooth(0, 1, morph));
+      scene.updateMatrixWorld();
+      if (face && morph > 0) {  // the face's height map, then the scene
+        animateFace(dt, t, st, ease);
+        renderer.setRenderTarget(imp);
+        renderer.setClearColor(0x000000, 0);
+        renderer.render(impScene, impCam);
+        renderer.setRenderTarget(null);
+      }
+      renderer.setClearColor(BG, 1);
+      composer ? composer.render(dt) : renderer.render(scene, camera);
+    }
+
+    // camera: the orb framed on its own; the face from close-up (zoom 0) to a wide view of the sheet (zoom 1).
+    // Fixed lens; the camera moves back to fit more.
+    const SHOWN = .74;  // top share of the screen above the conversation
+    const FRAMES = { orb: { top: ORB_C.y + ORB_R * 2.05, bottom: ORB_C.y - ORB_R * 2.05 },
+                     close: { top: ORB_C.y + 2.0, bottom: ORB_C.y - 2.4 }, far: { top: ORB_C.y + 3.1, bottom: ORB_C.y - 4.8 } };
+    function place(m) {
+      const lerp = (a, b, k) => a + (b - a) * k, { orb: o, close, far } = FRAMES;
+      const top = lerp(o.top, lerp(close.top, far.top, zoom), m), bottom = lerp(o.bottom, lerp(close.bottom, far.bottom, zoom), m);
+      let need = (top - bottom) / SHOWN;
+      need = Math.max(need, lerp(ORB_R * 6.4, need * .55, m) / camera.aspect);  // narrow windows: keep the rings / face in
+      const dist = need / 2 / Math.tan(LENS / 2 * Math.PI / 180);
+      camera.position.set(0, top + need * .03 - need / 2, dist);
+    }
+    function resize() {
+      const w = innerWidth, h = innerHeight;
+      renderer.setSize(w, h, false);
+      composer?.setSize(w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    addEventListener("resize", resize);
+    addEventListener("pointermove", (e) => { S.mouseX = (e.clientX / innerWidth - .5) * 2; S.mouseY = (e.clientY / innerHeight - .5) * 2; });
+    addEventListener("wheel", (e) => {
+      if (e.target.closest?.(".log")) return;  // scrolling the conversation, not zooming
+      zoomTo = Math.min(1, Math.max(0, zoomTo + e.deltaY * .0012));
+    }, { passive: true });
+    if (PARAMS.get("zoom") !== null) zoom = zoomTo = Math.min(1, Math.max(0, +PARAMS.get("zoom")));  // ?zoom=0..1
+    if (PARAMS.get("look")) [S.mouseX, S.mouseY] = PARAMS.get("look").split(",").map(Number);    // ?look=x,y (-1..1)
+    if (PARAMS.has("debug")) setTimeout(() => console.log("look", S.mouseX, S.mouseY, JSON.stringify(look), face?.debug?.()), 6000);
+    resize();
+    frame();
+  }
+  if (renderer) startHolo().catch((e) => console.error("Hologram failed", e));
+
+  // ---------- conversation ----------
+  const TOKEN = document.querySelector('meta[name="jarvis-token"]').content;  // this run's key for commands
+  const post = (path, body = {}) =>
+    fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Jarvis-Token": TOKEN }, body: JSON.stringify(body) });
+
+  function add(cls, text) {
+    $("empty")?.remove();
+    const el = document.createElement("p");
+    el.className = "msg " + cls;
+    el.textContent = text;
+    log.append(el);
+    log.scrollTop = log.scrollHeight;
+    return el;
+  }
+
+  function endReply() { endThought(); live?.classList.remove("live"); live = null; }
+
+  // the model's thinking: live "Processing: ..." line, folded to "Thought for N s" once the answer starts
+  let think = null, thinkStart = 0;
+  function addThought(title, text) {
+    $("empty")?.remove();
+    if (!think) {
+      think = document.createElement("details");
+      think.className = "thought live";
+      think.innerHTML = "<summary></summary><div class='steps'></div>";
+      log.append(think);
+      thinkStart = Date.now();
+    }
+    think.querySelector("summary").textContent = "Thinking: " + title;
+    const step = document.createElement("p");
+    const m = text.match(/^\*\*(.+?)\*\*\s*([\s\S]*)$/);
+    if (m) { const b = document.createElement("b"); b.textContent = m[1]; step.append(b, "\n" + m[2]); }
+    else step.textContent = text;
+    think.querySelector(".steps").append(step);
+    log.scrollTop = log.scrollHeight;
+  }
+  function endThought() {
+    if (!think) return;
+    const s = Math.max(1, Math.round((Date.now() - thinkStart) / 1000));
+    think.querySelector("summary").textContent = `Thought for ${s} s`;
+    think.classList.remove("live");
+    think = null;
+  }
+
+  const handlers = {
+    state(ev) {
+      S.state = ev.state;
+      card.dataset.state = ev.state;
+      $("status").textContent = LABEL[ev.state] || ev.state;
+      $("detail").textContent = ev.detail || "";
+      $("ro-state").innerHTML = "state <b></b>";
+      $("ro-state").querySelector("b").textContent = LABEL[ev.state] || ev.state;
+      $("stop").classList.toggle("active", ["thinking", "speaking", "listening"].includes(ev.state));
+      if (ev.state !== "listening") S.mic = 0;
+      if (ev.state === "listening") endReply();
+    },
+    level(ev) { if (S.state === "listening") S.mic = Math.min(1, Math.max(0, (ev.db - 6) / 30)); },
+    mouth(ev) { S.env = ev.frames; S.envDt = ev.dt * 1000; S.envStart = performance.now() + (ev.delay || 0) * 1000; },
+    mic(ev) { $("mic").setAttribute("aria-pressed", String(ev.on)); },
+    ready(ev) { $("model").textContent = ev.model; },
+    // Jarvis (commands, the red face) or the chat character (the same face in blue until his own model arrives)
+    character(ev) {
+      S.who = ev.who;
+      card.dataset.who = ev.who;
+      $("who").textContent = ev.name;  // the window title stays "Jarvis": the app finds its card by it
+    },
+    user(ev) { endReply(); add("user", ev.text); },
+    thought(ev) { addThought(ev.title, ev.text); },
+    delta(ev) {
+      if (!live) { endThought(); live = add("bot live", ""); }
+      live.textContent += ev.text;
+      log.scrollTop = log.scrollHeight;
+    },
+    done() { endReply(); },
+    interrupted() {  // straight back to listening, without waiting for the app's next state
+      endReply();
+      S.env = null;
+      add("note", "Interrupted");
+      handlers.state({ state: "listening", detail: "I'm listening" });
+    },
+    remembered(ev) { add("note", "Remembered: " + ev.text); },
+    action(ev) { add("action" + (ev.ok ? "" : " fail"), (ev.ok ? "✓ " : "✕ ") + ev.text); },
+    // a risky action waits for the password: the message box turns into a hidden password field until it's answered
+    password(ev) {
+      const box = $("input");
+      pwFor = ev.what || null;
+      box.type = pwFor ? "password" : "text";
+      box.value = "";
+      box.placeholder = pwFor ? `Password to confirm: ${pwFor}` : "Type, or press the hotkey and talk";
+      $("form").classList.toggle("secret", !!pwFor);
+      $("send").disabled = true;
+      if (pwFor) { add("note", "🔒 Password needed: " + pwFor); box.focus(); }
+    },
+  };
+  let pwFor = null;
+
+  function connect() {
+    const es = new EventSource("/events?token=" + encodeURIComponent(TOKEN));
+    es.onmessage = (e) => { const ev = JSON.parse(e.data); handlers[ev.type]?.(ev); };
+    es.onerror = () => {
+      S.state = "error";
+      card.dataset.state = "error";
+      $("status").textContent = "Link lost";
+      $("detail").textContent = "Is the app still running? Retrying…";
+      // a restarted app has a new token and refuses this page's stream: once it answers again, reload
+      if (es.readyState === EventSource.CLOSED) {
+        const retry = () => fetch("/health").then((r) => r.ok ? location.reload() : setTimeout(retry, 3000))
+                                            .catch(() => setTimeout(retry, 3000));
+        setTimeout(retry, 3000);
+      }
+    };
+  }
+
+  $("mic").onclick = () => post("/api/wake");
+  // X: cut him off while he thinks or talks; while he listens, send him back to standby
+  $("stop").onclick = () => post(["thinking", "speaking"].includes(S.state) ? "/api/stop" : "/api/wake");
+  $("input").oninput = (e) => { $("send").disabled = !e.target.value.trim(); };
+  $("form").onsubmit = (e) => {
+    e.preventDefault();
+    const text = $("input").value.trim();
+    if (!text) return;
+    if (pwFor) post("/api/password", { code: text });  // never shown in the chat
+    else post("/api/text", { text });
+    $("input").value = "";
+    $("send").disabled = true;
+  };
+
+  // ?demo=speaking (or any state) poses the face without the app, for screenshots and styling
+  const demo = new URLSearchParams(location.search).get("demo");
+  if (demo) {
+    handlers.ready({ model: "demo" });
+    const who = new URLSearchParams(location.search).get("who");  // &who=chat previews the chat character
+    if (who === "chat") handlers.character({ who: "chat", name: "Ravana" });
+    handlers.state({ state: demo, detail: "demo mode" });
+    handlers.user({ text: "Open Spotify and set the volume to 30" });
+    handlers.action({ ok: true, text: "Opened Spotify" });
+    handlers.action({ ok: true, text: "Volume 30%" });
+    handlers.delta({ text: "Done, Spotify's open and the volume is at thirty." });
+    if (demo === "speaking") setInterval(() => handlers.mouth({ frames: [[.3, 0, .5], [.8, .2, 0], [1, .8, 0], [.6, 0, .7], [.9, .3, 0], [.2, 0, .8], [.7, .9, 0], [.4, 0, 0], [0, 0, 0], [.6, .2, .3]], dt: .08, delay: 0 }), 800);
+    if (demo === "listening") setInterval(() => handlers.level({ db: 10 + Math.random() * 24 }), 100);
+  } else {
+    connect();
+  }
+</script>
+</body>
+</html>

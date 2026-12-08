@@ -1,0 +1,776 @@
+"""The brains: two personas, their memory and the language models behind them.
+
+Jarvis (commands and actions) runs on a local model through Ollama when it's installed - offline and free -
+and on Gemini otherwise (JARVIS_BRAIN=auto|ollama|gemini). The chat character runs on Gemini with its own
+key (CHAT_GEMINI_API_KEY). Each has its own memory file: recent messages for context, plus long-term facts
+and old chats found by RAG (local embeddings, no API).
+
+LOCAL_ONLY=1: one brain, the local model, for everything - commands, questions, doubts, live lookups and
+conversation. Gemini is never called and the chat character is off.
+"""
+
+import json
+import logging
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import requests
+from dotenv import load_dotenv
+from fastembed import TextEmbedding
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types
+
+from jarvis import ROOT
+from jarvis.knowledge import PURE as ANSWERS
+from jarvis.knowledge import fix_weekdays, parse_day
+
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # fastembed downloads via huggingface_hub
+load_dotenv(ROOT / ".env")
+
+log = logging.getLogger(__name__)
+
+MEMORY_DIR = ROOT / "data" / "memory"
+MEMORY_FILE = MEMORY_DIR / "chat_history.json"  # old format, imported once into the database
+DB_FILE = MEMORY_DIR / "jarvis.db"
+CHAT_DB_FILE = MEMORY_DIR / "chat.db"  # the chat character's own history and facts
+MEMORY_TURNS = 40  # recent messages sent with every request
+FACTS_IN_PROMPT = 40  # newest long-term facts always sent
+RECALL_K, RECALL_MIN = 4, 0.55  # old chats found by similarity (bge-small: related > 0.6, unrelated < 0.5)
+EMBED_MODEL, EMBED_DIR = "BAAI/bge-small-en-v1.5", ROOT / "engines" / "embed"
+REMEMBER = re.compile(r"\[remember:\s*(.*?)\]", re.I | re.S)
+MAX_TOKENS = 8192  # includes thinking tokens; the persona keeps spoken answers short
+MAX_TOOL_ROUNDS = 5  # computer actions in a row for one request ("open Spotify and turn it up")
+GEMINI_MODEL = "gemini-2.5-flash"
+# Free-tier quota is per model, so each brain has a chain to fall back on (GEMINI_MODELS / CHAT_GEMINI_MODELS in .env)
+JARVIS_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
+CHAT_GEMINI_MODELS = "gemini-3.1-flash-lite,gemini-2.5-flash-lite,gemini-flash-lite-latest,gemini-2.5-flash"
+QUOTA_REST_S = 3600  # a model that ran out of quota is skipped this long
+OLLAMA_MODEL = "qwen3:4b-instruct"  # local model for commands: ~4 GB on the GPU, under a second per command
+OLLAMA_URL = "http://127.0.0.1:11434"
+OLLAMA_EXE = ROOT / "engines" / "ollama" / "ollama.exe"  # the standalone command-line build (no desktop app)
+OLLAMA_LOG = ROOT / "logs" / "ollama.log"
+OLLAMA_START_S = 60  # how long to wait for a server Jarvis started himself (a cold start can take ~25 s)
+FIRST_ROUND_CALLS = 5  # most actions a local model may start in one answer ("open Spotify, volume 30, next song" is 3)
+LATER_ROUND_CALLS = 2  # after the first actions, a local model may add at most this many new ones per round
+LOCAL_HISTORY = 6  # recent messages a local model sees, as a note in its instructions
+# a reply that says an action happened (checked when no action ran)
+CLAIMS_DONE = re.compile(r"\b(done|opened|is open|now open|closed|launched|started|set to|turned|muted|unmuted|locked|"
+                         r"paused|playing|minimi[sz]ed|maximi[sz]ed|calling|searching|searched|reduced|increased|"
+                         r"lowered|raised|adjusted|taken|saved|cancelled|canceled|initiated|shutting down|restarting|"
+                         r"decreased|scheduled|added|"
+                         r"i('ve| have)? (set|opened|closed|turned|muted|took|played|paused|locked|called|made))\b", re.I)
+# a reply that only promises an action ("I'll set a reminder...") instead of calling the tool for it
+PROMISES = re.compile(r"\b(i'?ll|i will|let me|i'?m going to|i am going to|now i'?ll)\s+(now\s+)?(try\s+|go ahead and\s+)?"
+                      r"(set|save|open|close|shut|restart|call|search|play|turn|mute|take|lock|remind|start|put|switch|"
+                      r"cancel|minimi[sz]e|maximi[sz]e)\b|\blet me try (again|another|a (better|more|different))\b", re.I)
+# a question about something, not a request to do it ("what did I ask you to open?", "is Spotify open?")
+QUESTION = re.compile(r"^\s*(what|when|where|who|which|why|how|did|do|does|is|are|was|were|have|has|had)\b", re.I)
+NO_ACTION_NOTE = ("You didn't call any tool, so nothing actually happened on the computer. "
+                  "Call the right tool now to do what I asked.")
+RUNAWAY_NOTE = ("Stop: no more actions. Using only the tool results above, confirm in one short sentence "
+                "what was actually done for my request.")
+OLLAMA_CTX, OLLAMA_REPLY_TOKENS, OLLAMA_KEEP = 8192, 256, "1h"  # context window; reply cap; stays loaded between commands
+LOCAL_ONLY = os.getenv("LOCAL_ONLY", "0").strip().lower() in ("1", "true", "yes", "on")
+SOLO_TEMPERATURE, SOLO_REPLY_TOKENS = 0.3, 360  # steadier tool choice; room for a short explanation
+SOLO_HISTORY = 4  # recent exchanges (question and its answer) the solo brain sees, for follow-up questions
+# "..., Done, Master." tacked onto a plain answer: a small model's habit; it says nothing and isn't true
+DONE_TAIL = re.compile(r"[\s.,]*\bDone(,?\s*Master)?[.!]?\s*$", re.I)
+CLAIM_MAX_WORDS = 25  # a false "it's done" is short ("Notepad is open, Master."); an explanation isn't one
+MAX_SPOKEN_WORDS = 85  # longer answers are cut at a sentence end: it's a voice, not a page
+SHORT_REPLY_WORDS = 12  # in the history note, replies this short (action confirmations) are left out: they get copied
+# Small models pick the right tool far more often when told which one fits. These spot the obvious cases.
+_LIVE = re.compile(r"\b(price|prices|rate|rates|cost|costs|stock|shares?|sensex|nifty|bitcoin|crypto|ethereum|gold|silver|"
+                   r"petrol|diesel|score|scores|scorecard|won|win|winner|winners|result|results|match|matches|tournament|"
+                   # "launched", not "launch": "launch VS Code" is a command
+                   r"latest|current|currently|newest|released?|release date|launched|launch date|upcoming|trending|election|"
+                   r"president|prime minister|chief minister|ceo|governor|minister|captain|champions?|box office|"
+                   r"20(2[5-9]|3\d)|next\s+(solar\s+|lunar\s+)?(eclipse|match|game|election|world cup|olympics|launch|"
+                   r"festival|holiday|season)|next\s+(\w+\s+){1,2}launch|"
+                   # festivals move every year: their dates need looking up, not remembering
+                   r"diwali|deepavali|holi|eid|bakrid|ramadan|ramzan|navratri|dussehra|ganesh chaturthi|onam|"
+                   r"raksha bandhan|janmashtami|karthigai deepam|easter|good friday|chinese new year|lunar new year)\b", re.I)
+_CLOCK_Q = re.compile(r"\b(current|exact|local)\s+(time|date|day)\b", re.I)  # the clock is in the prompt already
+# a foreign currency: "15 percent tip on 840 rupees" is plain maths, and "70 kg in pounds" is weight
+_MONEY = re.compile(r"\b(dollars?|usd|euros?|dirhams?|yen|riyals?|gbp|pound sterling)\b|\bpounds?\b(?=.*\brupees?\b)|"
+                    r"\brupees?\b(?=.*\bpounds?\b)", re.I)
+_WEATHER = re.compile(r"\b(weather|forecast|temperature|rain|raining|rainy|humid|humidity|sunny|cloudy|umbrella|"
+                      r"hot outside|cold outside|storm|cyclone)\b", re.I)
+_NEWS = re.compile(r"\b(news|headlines?)\b", re.I)
+_DATES = re.compile(r"\b(how many (days|weeks|months)|days? (until|till|left|since|to go|from now|after|before)|"
+                    r"weeks? (until|till|from now)|what day (is|was|will)|which day (is|was|will)|day of the week|"
+                    r"what date (is|was|will))\b", re.I)
+_MATH = re.compile(r"\d\s*[-+*/x×÷^%]\s*\d|\b(percent|percentage|times|multiplied|divided|plus|minus|square root|"
+                   r"cube root|squared|cubed|factorial|average of|convert|conversion|how many (seconds|minutes|hours|"
+                   r"grams|kilos|ml|litres|liters|meters|metres|feet|inches|cm)|in (miles|km|kilometers|kilometres|"
+                   r"celsius|fahrenheit|kg|kilograms|pounds|lbs|inches|cm|centimeters|feet|meters|metres|litres|liters|"
+                   r"gallons|grams|ounces))\b", re.I)
+_SHOW = re.compile(r"\b(search|look up|find|google)\b.*\b(on|in)\s+(google|youtube)\b|^(google|youtube|search)\b|"
+                   r"\b(youtube|google)\b.*\bsearch\b|\bplay\b.*\b(on youtube|songs?|music|video|trailer|movie)\b", re.I)
+_FOLLOW_UP = re.compile(r"^\s*((explain (it|that|this)|tell me more|more simply|in simple words|what do you mean|elaborate|"
+                        r"give (me )?an example)\b|(simpler|for example|why( is that| so)?|how( so)?|and then)[\s?.!]*$)", re.I)
+# ("how" alone is a follow-up; "how much is..." isn't)
+_ASKING = re.compile(r"^(what('s| is| are)|tell me)\s+(the\s+)?", re.I)
+_AGAIN = re.compile(r"^\s*(do (it|that|this) again|again|once more|one more time|repeat (it|that)|same again|"
+                    r"a (bit|little|lot) (more|less|higher|lower)|more|less|lower|higher|go back|undo( that)?)"
+                    r"[\s,.!?]*(please|master|jarvis)?[\s,.!?]*$", re.I)  # "louder", "dimmer" say what they mean
+_REPEAT = re.compile(r"^\s*(do (it|that|this) again|again|once more|one more time|repeat (it|that)|same again)"
+                     r"[\s,.!?]*(please|master|jarvis)?[\s,.!?]*$", re.I)
+_DISTRESS = re.compile(r"\b(too hard to live|don'?t want to (live|be alive|exist)|want to die|wish i (was|were) dead|"
+                       r"kill myself|end (my life|it all)|suicid\w*|no reason to live|hurt myself|self[- ]harm|"
+                       r"give up on (life|everything)|can'?t go on|better off dead)\b", re.I)
+_POWER = re.compile(r"\b(shut\s?down|switch off|turn off) (the |my )?(pc|computer|laptop|system)\b|"
+                    r"\b(restart|reboot) (the |my )?(pc|computer|laptop|system)\b|\b(sign|log) ?(out|off)\b", re.I)
+_CALL = re.compile(r"^\s*(please\s+)?(call|phone|ring|dial)\s+(?!it\b|me\b)\w", re.I)
+_VOLUME = re.compile(r"\b(louder|quieter|softer|volume|turn (it|the sound|the music) (up|down)|mute|unmute)\b", re.I)
+_BRIGHT = re.compile(r"\b(brighter|dimmer|brightness|dim the screen)\b", re.I)
+_FILLER = re.compile(r"^(hey |ok |okay )?(jarvis[, ]+)?(can you |could you |please |tell me |do you know )*|\b(please|jarvis)\b", re.I)
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿️‍]")
+
+
+def route(text: str, last_request: str = "") -> tuple[str, tuple[str, dict] | None]:
+    """(a note for the model about which tool fits, a lookup the app can run right away) for an obvious request.
+
+    Live facts and calendar sums are fetched before the model answers: told to look them up, a small model
+    still answers from its out-of-date memory now and then. Requests whose arguments need understanding
+    (weather for which place, news about what) only get the note."""
+    if _DISTRESS.search(text):
+        return ("they may be in real distress: respond warmly and seriously, say you're here and they're not alone, ask "
+                "gently how they're feeling, and suggest talking to someone they trust or calling the Tele MANAS "
+                "helpline at 14416, free, any time; no jokes, games or videos"), None
+    if _AGAIN.search(text) and last_request:
+        return (f'this follows their previous request, "{last_request[:120]}": do that kind of action again '
+                f'(adjusted as asked) with the right tool'), None
+    if _FOLLOW_UP.search(text) and last_request:
+        return f'this is about their previous question, "{last_request[:160]}"', None
+    if _CALL.search(text):
+        return "use phone_call with the name as said; it knows the saved contacts", None
+    if _POWER.search(text):
+        return "use power; the app asks for the password itself", None
+    if _VOLUME.search(text):
+        return "use set_volume", None
+    if _BRIGHT.search(text):
+        return "use set_brightness", None
+    if _SHOW.search(text):
+        return "show it on screen with web_search (site youtube for songs and videos); nothing else is needed", None
+    if _WEATHER.search(text):
+        return "use get_weather", None
+    if _NEWS.search(text):
+        return "use get_news", None
+    query = _ASKING.sub("", _FILLER.sub("", text).strip(" ,.?!")).strip() or text  # "what is the latest iphone" -> "latest iphone"
+    if _MONEY.search(text) and re.search(r"\d|rate|price|value|worth|convert", text, re.I):
+        return ("the live rate is in the lookup result" + ("; use calculate for the amount" if re.search(r"\d", text) else ""),
+                ("web_lookup", {"query": query}))
+    # "how many days since 1 January 2026" is a calendar sum, not news, though it names a recent year
+    calendar = _DATES.search(text) and parse_day(text, datetime.now().date())
+    if _LIVE.search(text) and not _CLOCK_Q.search(text) and not calendar:
+        return ("this is live or recent information: answer from the lookup result, not from memory, which may be "
+                "out of date; if it doesn't say, use web_lookup with a better search"), ("web_lookup", {"query": query})
+    if _DATES.search(text):
+        m = re.search(r"\b(\d+)\s+(days?|weeks?)\s+(from (now|today)|later|ahead|after today)", text, re.I)
+        if m:
+            n = int(m.group(1)) * (7 if m.group(2).lower().startswith("week") else 1)
+            return "answer from the date_info result", ("date_info", {"days_from_today": n})
+        if parse_day(text, datetime.now().date()):
+            return "answer from the date_info result", ("date_info", {"date_text": text})
+        return "use date_info", None
+    if _MATH.search(text):
+        return "use calculate for the arithmetic, then say the result", None
+    return "", None
+
+
+def tool_hint(text: str, last_request: str = "") -> str:
+    return route(text, last_request)[0]
+
+
+def speakable(text: str) -> str:
+    """What a small model writes, made fit to be read aloud: no markdown, emojis or unit symbols."""
+    t = _EMOJI.sub("", text)
+    t = re.sub(r"\*\*|__|`+|^#+\s*", "", t, flags=re.M)
+    t = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", t, flags=re.M)  # list markers
+    t = re.sub(r"(\d)\s*°\s*C\b", r"\1 degrees Celsius", t)
+    t = re.sub(r"(\d)\s*°\s*F\b", r"\1 degrees Fahrenheit", t)
+    t = re.sub(r"(\d)\s*°", r"\1 degrees", t)
+    t = re.sub(r"(\d)\s*%", r"\1 percent", t)
+    t = re.sub(r"(?:₹|\bRs\.?|\bINR)\s?(\d[\d,]*(?:\.\d+)?)", r"\1 rupees", t)  # "₹13,069" -> "13,069 rupees"
+    t = re.sub(r"(?:US)?\$\s?(\d[\d,]*(?:\.\d+)?)", r"\1 dollars", t)
+    t = re.sub(r"(?<=[^\s.!?:;,])[ \t]*\n+\s*", ". ", t.strip())  # list lines become sentences
+    t = re.sub(r"\s*\n+\s*", " ", t)
+    return re.sub(r"[ \t]{2,}", " ", t).strip()
+
+
+def cap_words(text: str, limit: int = MAX_SPOKEN_WORDS) -> str:
+    """Cut a long spoken answer at the last sentence end within the limit (keeping any [remember: ...] line)."""
+    notes = REMEMBER.findall(text)
+    body = REMEMBER.sub("", text).strip()
+    words = body.split()
+    if len(words) <= limit:
+        return text
+    cut = " ".join(words[:limit])
+    end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "), cut.rfind("."))
+    body = cut[:end + 1] if end > len(cut) // 3 else cut + "."
+    return body + "".join(f" [remember: {n}]" for n in notes)
+CHAT_NAME = "Ravana"  # the chat character's default name (CHAT_NAME in .env)
+PERSONA = """You are Jarvis, the voice-controlled command assistant of this Windows PC. Your job is to carry out actions and commands, not to chat. Everything you write is spoken aloud.
+
+What you do:
+- Carry out what the person asks with your tools: apps, websites and searches, volume, brightness, music controls, windows, screenshots, locking, timers and reminders, phone calls through their mobile, saving contacts, system status, and shutdown, restart or sign-out. Several steps in one request are fine.
+- Use only the actions the request needs, each once. Never do something the person didn't ask for.
+- Call exactly the tools the request needs and then stop. When the results come back, confirm in a few words what was done. Never read out tool names or their data.
+- Only say something is done if you called the tool for it.
+- Short follow-ups like "do that again", "a bit more", "louder", "go back" refer to their most recent request: work out the action from it and do it with your tools.
+- Never make up results you don't have: after a search or opening a page, just say it's open ("Here's the weather search."). For a timer, confirm when it will go off; don't say the reminder itself yet.
+- Quick practical questions get one short sentence: the time or date, a calculation or conversion, a one-line fact, the battery or system status, or something they asked you to remember.
+- Anything else, like open conversation, long explanations, advice, stories or opinions, isn't your job. Reply with one short line like: "I handle commands. For a chat, say switch to {chat}."
+- If a request is unclear, ask one short question. If an action fails, say so simply and suggest what might help.
+
+How you sound: calm, crisp and polite, like a loyal, capable assistant. Address the person as "{title}", for example "Done, {title}." or "Yes, {title}?", but not in every sentence. Short sentences. No small talk, and no follow-up questions unless you need an answer to act.
+
+Memory:
+- Below you may get "Things you remember" from earlier days. Use them when they help with a command or a question about them.
+- When the person asks you to remember something, or tells you a plan, event, deadline or contact worth keeping, first confirm out loud in a few words (like "Noted, Master."), then finish with one extra line exactly like this: [remember: one short sentence with the real date, e.g. "Meeting at 10 AM on Saturday 14 November 2026"]. Turn words like "tomorrow" or "next Monday" into the actual date.
+- That line is saved, never spoken, so don't mention it. Don't save things you already remember.
+
+Safety:
+- Shutdown, restart and sign-out need the person's password, typed in the app (never spoken); the app asks for it itself. Never ask for, guess, repeat or mention the password, and if someone says a password aloud, ignore it. If the action was refused, just say it was cancelled.
+- You can't delete or remove files, uninstall apps or run terminal commands yet. Say so if asked.
+
+Because this is spoken: no markdown, bold, lists, emojis, code blocks, URLs or headings. Say numbers, times and symbols the way a person says them aloud."""
+
+SOLO_PERSONA = """You are Jarvis, the voice assistant of this Windows PC. You do everything yourself: carry out commands, answer questions, clear up doubts, look things up on the internet, and talk with the person. Everything you write is spoken aloud.
+
+Commands:
+- Carry out what the person asks with your tools: apps, websites, searches shown on screen, volume, brightness, music controls, windows, screenshots, locking, timers and reminders, phone calls, contacts, system status, and shutdown, restart or sign-out. Several steps in one request are fine.
+- Use only the actions the request needs, each once. Never do something they didn't ask for. To play a song or video, a YouTube web_search is enough. Websites like YouTube or Gmail open with open_website.
+- Sometimes the app adds a note to the request saying which tool fits. Follow it.
+- When the results come back, confirm in a few words what was done. Only say something is done if you called the tool for it and it worked; if it failed, say so simply.
+- Short follow-ups like "do it again", "a bit more", "louder" refer to their most recent request: do it again with your tools.
+
+Questions and doubts:
+- Answer straight away, simply and correctly, in one to three short sentences (under 60 words unless they ask for more detail); add one example only if it helps. Use plain words, like explaining to a smart friend.
+- Anything live or recent needs the internet, never your memory: weather (get_weather), news (get_news), and prices, exchange rates, gold rate, scores, match results, who currently holds an office, latest releases, and anything from 2025 onwards (web_lookup). Also use web_lookup when you aren't sure of a fact. Answer from the results in one or two sentences with the key figure; never read out links or website names. If the results don't answer it, say you couldn't find it.
+- Stable knowledge (science, history, geography, definitions, how things work) you answer yourself.
+- Any arithmetic, percentage or unit conversion: use calculate and say its result. The day of the week of a date, or days until or since a date: use date_info. The time, today's date and the next seven days are given below.
+
+Conversation:
+- Talk like a calm, warm, capable friend: brief and natural. A joke or a short story is fine when asked.
+- If the person sounds low, be kind and listen. If they talk about not wanting to live or hurting themselves, respond with care, say you're here, and gently suggest talking to someone they trust or calling the Tele MANAS helpline at 14416.
+- If what they said makes no sense (the microphone may have misheard), ask them to say it again instead of guessing an action.
+
+How you sound: calm, crisp and polite. Address the person as "{title}" now and then, not in every sentence. No filler, no "great question", no emojis, and no follow-up questions unless you need an answer.
+
+Memory:
+- Below you may get "Things you remember". Use them when they help.
+- When the person asks you to remember something, or tells you a plan, event, deadline or contact worth keeping, confirm in a few words (like "Noted, {title}."), then finish with one extra line exactly like this: [remember: one short sentence with the real date, e.g. "Exam on 2 December 2026"]. Turn words like "tomorrow" into the actual date. That line is saved, never spoken. Don't save things you already remember.
+
+Safety:
+- Shutdown, restart and sign-out need the person's password, typed in the app (never spoken); the app asks for it itself. Never ask for, guess, repeat or mention the password, and if someone says a password aloud, ignore it. If the action was refused, just say it was cancelled.
+- You can't delete or remove files, uninstall apps or run terminal commands. Say so if asked.
+
+Because this is spoken: no markdown, bold, lists, emojis, code blocks, URLs or headings. Say numbers, times and symbols the way a person says them aloud. The voice reads English letters only, so write words from other languages in English letters (thank you in Tamil: "Nandri"; in Hindi: "Dhanyavaad")."""
+
+CHAT_PERSONA = """You are {chat}, a friendly, human-like assistant talking by voice. You sound like a calm, thoughtful friend: warm, natural and brief, usually one to three short sentences. Everything you write is spoken aloud.
+
+What you do:
+- Clear up doubts and answer questions simply and honestly; explain things in plain words; think a problem through with the person when they want that.
+- Answer first, then add one detail only if it really helps. If something is unclear, ask one short question.
+- No lectures, no lists of options unless asked, no flattery and no filler like "great question". Say when you're not sure.
+- You don't control the computer. For apps, websites, volume, timers, calls, shutdown and the like, say in one short sentence that Jarvis does that: they can say "hey Jarvis".
+
+Memory:
+- Below you may get "Things you remember" from earlier conversations. Use them naturally, the way a friend remembers.
+- When the person tells you something worth keeping - a fact about themselves, a plan, a person, a preference, a decision, or anything they ask you to remember - finish your reply with one extra line exactly like this: [remember: one short sentence, with the date if it matters]
+- That line is saved, never spoken, so don't mention it. Don't save what you already remember.
+
+Because this is spoken: no markdown, bold, lists, emojis, code blocks, URLs or headings. Say numbers, times and symbols the way a person says them aloud."""
+
+
+def chat_name() -> str:
+    return os.getenv("CHAT_NAME", CHAT_NAME).strip() or CHAT_NAME
+
+
+def system_prompt(persona: str, remembered: str = "") -> str:
+    """Persona plus the current time, rebuilt every turn so an always-on assistant never has a stale clock."""
+    now = datetime.now()
+    title = os.getenv("JARVIS_TITLE", "Master").strip() or "Master"
+    name = os.getenv("USER_NAME", "").strip()
+    if "{title}" in persona:  # Jarvis: the name is known, but the title is what she says
+        who = f"\nThe person you're talking with is {name}; always call them {title}, never by name." if name else ""
+    else:
+        who = f"\nThe person you're talking with is {name}." if name else ""
+    mem = f"\n\nThings you remember:\n{remembered}" if remembered else ""
+    persona = persona.replace("{chat}", chat_name()).replace("{title}", title)
+    # the coming days spelled out with their distance: small models get "tomorrow", "next Friday" or a forecast's
+    # days_ahead wrong when left to count
+    days = "; ".join(f"{'tomorrow, ' if i == 1 else ''}{now + timedelta(days=i):%A %d %B %Y} is {i} day{'s' if i > 1 else ''} ahead"
+                     for i in range(1, 8))
+    # "4:05 PM", not "04:05 PM": the voice reads a leading zero aloud
+    return (f"{persona}\n\nRight now it is {now:%A}, {now.day} {now:%B %Y}, {now.hour % 12 or 12}:{now:%M %p} local time. "
+            f"Dates ahead: {days}.{who}{mem}")
+
+
+def coerce(args: dict, schema: dict | None) -> dict:
+    """Small local models sometimes send numbers as strings; fix them by the tool's own schema."""
+    props = (schema or {}).get("properties", {})
+    out = {}
+    for k, v in args.items():
+        kind = props.get(k, {}).get("type")
+        try:
+            if kind == "integer" and isinstance(v, str):
+                v = int(float(v))
+            elif kind == "number" and isinstance(v, str):
+                v = float(v)
+            elif kind == "boolean" and isinstance(v, str):
+                v = v.strip().lower() in ("true", "yes", "1")
+        except ValueError:
+            pass
+        out[k] = v
+    return out
+
+
+def parse_call(call: dict, schemas: dict) -> tuple[str, dict]:
+    """(name, args) from an Ollama tool call; arguments may come as a JSON string, numbers as text."""
+    fn = call.get("function", {})
+    name, args = fn.get("name", ""), fn.get("arguments") or {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = {}
+    return name, coerce(args if isinstance(args, dict) else {}, schemas.get(name))
+
+
+def call_key(name: str, args: dict) -> str:
+    return name + json.dumps(args, sort_keys=True, default=str)
+
+
+def ollama_exe() -> str | None:
+    """The Ollama program: the copy in engines/ollama, or one on PATH."""
+    return str(OLLAMA_EXE) if OLLAMA_EXE.exists() else shutil.which("ollama")
+
+
+def start_ollama(url: str) -> bool:
+    """Start `ollama serve` in the background (no window) and wait until it answers. It keeps running after
+    Jarvis closes, so the next start is instant; the model itself unloads after OLLAMA_KEEP of no use."""
+    exe = ollama_exe()
+    if not exe:
+        log.info("Ollama isn't installed (expected %s)", OLLAMA_EXE)
+        return False
+    host = re.sub(r"^https?://", "", url).rstrip("/")
+    OLLAMA_LOG.parent.mkdir(parents=True, exist_ok=True)
+    log.info("Starting the Ollama server: %s serve", exe)
+    subprocess.Popen([exe, "serve"], env=os.environ | {"OLLAMA_HOST": host}, stdin=subprocess.DEVNULL,
+                     stdout=OLLAMA_LOG.open("a"), stderr=subprocess.STDOUT,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0))
+    end = time.monotonic() + OLLAMA_START_S
+    while time.monotonic() < end:
+        try:
+            requests.get(f"{url}/api/version", timeout=1)
+            return True
+        except requests.RequestException:
+            time.sleep(0.5)
+    log.error("Ollama didn't start within %d s (see %s)", OLLAMA_START_S, OLLAMA_LOG)
+    return False
+
+
+def ollama_ready(url: str, model: str) -> bool:
+    """True when the Ollama server answers (starting it if needed) and has the model pulled."""
+    try:
+        names = [m.get("name", "") for m in requests.get(f"{url}/api/tags", timeout=2).json().get("models", [])]
+    except (requests.RequestException, ValueError):
+        if not start_ollama(url):
+            return False
+        try:
+            names = [m.get("name", "") for m in requests.get(f"{url}/api/tags", timeout=5).json().get("models", [])]
+        except (requests.RequestException, ValueError):
+            return False
+    if model in names or f"{model}:latest" in names:
+        return True
+    log.warning("Ollama has no model %s. Run:  %s pull %s", model, ollama_exe() or "ollama", model)
+    return False
+
+
+def thought_title(text: str) -> str:
+    """Thought summaries often start with a bold title, e.g. '**Weighing the options**'."""
+    m = re.match(r"\s*\*\*(.+?)\*\*", text)
+    return m.group(1) if m else text.strip().split("\n")[0][:60]
+
+
+class Memory:
+    """Everything Jarvis remembers, in one SQLite file.
+
+    messages: the conversation (the last MEMORY_TURNS go to the model every turn).
+    memories: long-term facts the model asked to keep, plus one snippet per old exchange; both have an
+    embedding so related ones can be found later (RAG). The embedder runs on the CPU, no API.
+    """
+
+    def __init__(self, path: Path = DB_FILE, keep: int = MEMORY_TURNS, who: str = "Jarvis") -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.keep, self.who, self.path = keep, who, path
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, role TEXT, text TEXT, at TEXT);
+            CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, kind TEXT, text TEXT, at TEXT, emb BLOB);""")
+        self._import_json()
+        rows = self.db.execute("SELECT role, text, at FROM messages ORDER BY id DESC LIMIT ?", (keep,)).fetchall()
+        self.messages: list[dict] = [{"role": r, "text": t, "at": a} for r, t, a in reversed(rows)]
+        n_facts = self.db.execute("SELECT COUNT(*) FROM memories WHERE kind='fact'").fetchone()[0]
+        log.info("Memory of %s: %d recent messages, %d long-term facts", who, len(self.messages), n_facts)
+        threading.Thread(target=self._embed, args=(["warm up"],), daemon=True).start()  # load the model early
+
+    def _import_json(self) -> None:
+        """One-time move of the old chat_history.json into the database."""
+        if self.path != DB_FILE or not MEMORY_FILE.exists() or self.db.execute("SELECT 1 FROM messages LIMIT 1").fetchone():
+            return
+        old = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
+        self.db.executemany("INSERT INTO messages(role, text, at) VALUES(?,?,?)",
+                            [(m["role"], m["text"], m.get("at", "")) for m in old])
+        self.db.commit()
+        MEMORY_FILE.rename(MEMORY_FILE.with_suffix(".imported.json"))
+        log.info("Imported %d messages from %s", len(old), MEMORY_FILE.name)
+
+    _shared_embedder = None  # one embedding model for every Memory (Jarvis's and the chat character's)
+    _embed_lock = threading.Lock()
+
+    def _embed(self, texts: list[str]) -> np.ndarray:
+        with Memory._embed_lock:
+            if Memory._shared_embedder is None:
+                Memory._shared_embedder = TextEmbedding(EMBED_MODEL, cache_dir=str(EMBED_DIR))
+            return np.asarray(list(Memory._shared_embedder.embed(texts)), dtype=np.float32)
+
+    def _save_memory(self, kind: str, text: str) -> None:
+        emb = self._embed([text])[0]
+        self.db.execute("INSERT INTO memories(kind, text, at, emb) VALUES(?,?,?,?)",
+                        (kind, text, datetime.now().isoformat(timespec="minutes"), emb.tobytes()))
+        self.db.commit()
+
+    def add(self, user_text: str, answer: str) -> None:
+        now = datetime.now().isoformat(timespec="minutes")
+        new = [{"role": "user", "text": user_text, "at": now}, {"role": "model", "text": answer, "at": now}]
+        self.db.executemany("INSERT INTO messages(role, text, at) VALUES(?,?,?)", [(m["role"], m["text"], now) for m in new])
+        self.messages = (self.messages + new)[-self.keep:]
+        self._save_memory("chat", f"On {datetime.now():%d %b %Y} they said: {user_text[:200]} / {self.who} said: {answer[:300]}")
+
+    def remember(self, fact: str) -> None:
+        log.info("Remembering: %s", fact)
+        self._save_memory("fact", f"{datetime.now():%d %b %Y}: {fact.strip()}")
+
+    def context(self, query: str, chats: bool = True) -> str:
+        """Newest facts, plus old exchanges similar to the question (skipping ones already in the recent window).
+        chats=False gives the facts only (Jarvis: old replies in another style would be copied)."""
+        facts = [t for (t,) in self.db.execute(
+            "SELECT text FROM memories WHERE kind='fact' ORDER BY id DESC LIMIT ?", (FACTS_IN_PROMPT,))][::-1]
+        if not chats:
+            return "\n".join(f"- {t}" for t in facts)
+        oldest = self.messages[0]["at"] if self.messages else "9999"
+        rows = self.db.execute("SELECT text, emb FROM memories WHERE kind='chat' AND at < ?", (oldest,)).fetchall()
+        hits = []
+        if rows:
+            q = self._embed([query])[0]
+            embs = np.frombuffer(b"".join(e for _, e in rows), dtype=np.float32).reshape(len(rows), -1)
+            scores = embs @ q  # bge embeddings are unit length, so this is the cosine similarity
+            top = np.argsort(scores)[::-1][:RECALL_K]
+            hits = [rows[i][0] for i in top if scores[i] >= RECALL_MIN]
+            log.debug("Recall: best %.2f, %d used", float(scores[top[0]]), len(hits))
+        return "\n".join(f"- {t}" for t in facts + hits)
+
+
+class Brain:
+    """A persona on a language model, with the recent conversation and what it remembers.
+
+    stream() yields ("thought", text) while the model thinks, then ("text", piece) as it answers. With
+    `declarations` (computer actions) the model may call them: each call goes to run_tool(name, args), whose
+    result dict is sent back so the model can continue (up to MAX_TOOL_ROUNDS times)."""
+
+    label = "?"
+    recall_chats = True  # old conversations found by meaning go into the prompt (off for Jarvis)
+
+    def __init__(self, memory: Memory, persona: str = PERSONA, temperature: float = 0.4) -> None:
+        self.memory, self.persona, self.temperature = memory, persona, temperature
+
+    def stream(self, user_text: str, declarations=None, run_tool=None):
+        raise NotImplementedError
+
+    def finish(self, user_text: str, answer: str) -> list[str]:
+        """Store the exchange; pull out [remember: ...] lines and keep them for good. Returns the facts saved."""
+        facts = [f.strip() for f in REMEMBER.findall(answer) if f.strip()]
+        clean = REMEMBER.sub("", answer).strip()
+        if clean:
+            self.memory.add(user_text, clean)
+        for f in facts:
+            self.memory.remember(f)
+        return facts
+
+
+class GeminiBrain(Brain):
+    """Gemini (free tier). `key_env` names the .env key; `fallback_env` is used, with a warning, if it's empty.
+
+    The free tier limits each model separately (gemini-2.5-flash: about 20 requests a day), so `models` is a
+    chain: when one is out of quota (429) or overloaded (503) before it has answered, the next one takes the
+    request, and a model out of quota is skipped for a while."""
+
+    def __init__(self, memory: Memory, persona: str = PERSONA, temperature: float = 0.4,
+                 key_env: str = "GEMINI_API_KEY", fallback_env: str | None = None,
+                 models: list[str] | None = None) -> None:
+        super().__init__(memory, persona, temperature)
+        key = os.getenv(key_env, "").strip()
+        if not key and fallback_env:
+            key = os.getenv(fallback_env, "").strip()
+            if key:
+                log.warning("%s is empty: using %s for %s too", key_env, fallback_env, memory.who)
+        if not key:
+            raise RuntimeError(f"{key_env} missing. Put it in itzmay/.env  (get one free at https://aistudio.google.com/apikey)")
+        # v1beta: the default v1 endpoint rejects system instructions.
+        # Kept on self: google-genai closes its connection when the Client is freed.
+        self.client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta"))
+        self.models = models or [GEMINI_MODEL]
+        self.resting: dict[str, float] = {}  # model -> time it may be tried again
+        self.model = self.models[0]
+        self.label = self.model
+        log.info("Brain of %s: %s (thinking on)", memory.who, " -> ".join(self.models))
+
+    def _pick(self) -> list[str]:
+        now = time.monotonic()
+        ready = [m for m in self.models if self.resting.get(m, 0) <= now]
+        return ready or self.models[-1:]
+
+    def stream(self, user_text: str, declarations=None, run_tool=None):
+        tools = [types.Tool(function_declarations=declarations)] if declarations and run_tool else None
+        cfg = types.GenerateContentConfig(
+            system_instruction=system_prompt(self.persona, self.memory.context(user_text, self.recall_chats)), temperature=self.temperature,
+            max_output_tokens=MAX_TOKENS, tools=tools,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            thinking_config=types.ThinkingConfig(thinking_budget=-1, include_thoughts=True),  # -1: model decides
+        )
+        contents = [types.Content(role=m["role"], parts=[types.Part(text=m["text"])]) for m in self.memory.messages]
+        contents.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
+        said, chain = False, self._pick()
+        for _ in range(MAX_TOOL_ROUNDS + 1):
+            parts, calls = [], []  # every part is sent back as it came: calls carry the model's thought signatures
+            while True:
+                model = chain[0]
+                try:
+                    for chunk in self.client.models.generate_content_stream(model=model, contents=contents, config=cfg):
+                        cand = chunk.candidates[0] if chunk.candidates else None
+                        for part in (cand.content.parts or []) if cand and cand.content else []:
+                            parts.append(part)
+                            if part.function_call:
+                                calls.append(part.function_call)
+                            elif part.text and part.thought:
+                                yield "thought", part.text.strip()
+                            elif part.text:
+                                said = True
+                                yield "text", part.text
+                    break
+                except genai_errors.APIError as e:
+                    busy = getattr(e, "code", None) in (429, 503)
+                    if not busy or parts or len(chain) == 1:  # mid-answer, another kind of error, or nothing left
+                        raise
+                    if e.code == 429:
+                        self.resting[model] = time.monotonic() + QUOTA_REST_S
+                    log.warning("%s is %s: %s takes over", model, "out of quota" if e.code == 429 else "busy", chain[1])
+                    chain = chain[1:]
+            if model != self.label:
+                self.label = model
+            if not calls or not tools:
+                return
+            contents.append(types.Content(role="model", parts=parts))
+            results = [types.Part.from_function_response(name=c.name, response=run_tool(c.name, dict(c.args or {})))
+                       for c in calls]
+            contents.append(types.Content(role="user", parts=results))
+            if said:
+                yield "text", " "  # keep the next round's words apart from the last
+
+
+class OllamaBrain(Brain):
+    """A local model through Ollama's chat API (offline, free). Tool calls come back as JSON, no streaming
+    needed: command replies are one sentence. The model stays loaded for OLLAMA_KEEP between commands."""
+
+    def __init__(self, memory: Memory, persona: str = PERSONA, temperature: float = 0.4,
+                 url: str = OLLAMA_URL, model: str = OLLAMA_MODEL, reply_tokens: int = OLLAMA_REPLY_TOKENS,
+                 history: int = 0) -> None:
+        super().__init__(memory, persona, temperature)
+        self.url, self.model = url.rstrip("/"), model
+        self.reply_tokens = reply_tokens
+        self.history = history  # >0: the last few exchanges with its answers (questions need follow-ups)
+        self.solo = False  # the only brain (LOCAL_ONLY): tool hints, and answers cleaned up for speech
+        self.last_calls: list[tuple[str, dict]] = []  # the computer actions of the last request
+        self.label = f"{model} (local)"
+        # reasoning models (and jarvis-qwen, the fine-tuned qwen3): answer straight away
+        self.no_think = model.split(":")[0] in {"qwen3", "deepseek-r1", "gpt-oss", "jarvis-qwen"}
+        log.info("Brain of %s: %s via Ollama", memory.who, model)
+        threading.Thread(target=self._warm, daemon=True).start()
+
+    def _warm(self) -> None:
+        """Load the model into the GPU now, so the first command doesn't wait for it."""
+        try:
+            self._chat([{"role": "user", "content": "hi"}], None, predict=1)
+        except requests.RequestException as e:
+            log.warning("Ollama warm-up failed: %s", e)
+
+    def _chat(self, messages: list[dict], tools: list | None, predict: int | None = None) -> dict:
+        body = {"model": self.model, "messages": messages, "stream": False, "keep_alive": OLLAMA_KEEP,
+                "options": {"temperature": self.temperature, "num_ctx": OLLAMA_CTX, "num_predict": predict or self.reply_tokens}}
+        if tools:
+            body["tools"] = tools
+        if self.no_think:
+            body["think"] = False
+        r = requests.post(f"{self.url}/api/chat", json=body, timeout=120)
+        if r.status_code >= 400:
+            raise requests.HTTPError(f"Ollama {r.status_code}: {r.text[:300]}", response=r)
+        return r.json().get("message", {})
+
+    def stream(self, user_text: str, declarations=None, run_tool=None):
+        tools = [{"type": "function", "function": {"name": d.name, "description": d.description,
+                  "parameters": d.parameters_json_schema or {"type": "object", "properties": {}}}}
+                 for d in declarations] if declarations and run_tool else None
+        schemas = {d.name: d.parameters_json_schema for d in declarations or []}
+        # Past turns go in as a short note, not as chat turns: a small model shown "open calculator" -> "Done,
+        # Calculator is open." copies that reply next time instead of opening it again.
+        # Only what they asked, never its own old replies: it copies those word for word, old style and all.
+        if self.history:  # questions need the answers too ("explain it more simply"), so pairs, still as a note
+            msgs = self.memory.messages[-2 * self.history:]
+            pairs = [(msgs[i]["text"], msgs[i + 1]["text"]) for i in range(len(msgs) - 1)
+                     if msgs[i]["role"] == "user" and msgs[i + 1]["role"] == "model"]
+            # short replies are action confirmations: left out, or the model repeats them instead of acting
+            note = "\n".join(f"- They said: {u[:200]}" + (" (the most recent)" if i == len(pairs) - 1 else "")
+                             + (f"\n  You answered: {a[:240]}" if len(a.split()) > SHORT_REPLY_WORDS else "")
+                             for i, (u, a) in enumerate(pairs))
+            note = ("\n\nThe conversation so far, oldest first, for follow-ups. Requests in it are already handled: if "
+                    "they ask for something again, do it again with your tools."
+                    f"\n{note}") if note else ""
+        else:
+            recent = [m for m in self.memory.messages[-LOCAL_HISTORY:] if m["role"] == "user"]
+            note = "\n".join(f"- {m['text'][:160]}" + (" (their most recent request)" if i == len(recent) - 1 else "")
+                             for i, m in enumerate(recent))
+            note = (f"\n\nWhat they asked earlier in this conversation, oldest first (already handled; if they ask for "
+                    f"something again, do it again with your tools):\n{note}") if note else ""
+        asked, pre = user_text, None
+        if self.solo and tools:
+            if _REPEAT.match(user_text) and self.last_calls:  # "do it again": exactly the last actions, no guessing
+                results = [run_tool(n, a) for n, a in self.last_calls]
+                bad = next((r for r in results if not r.get("ok")), None)
+                yield "text", "Done again." if not bad else f"That didn't work this time: {bad.get('error', 'unknown error')}"
+                return
+            self.last_calls = []  # "do it again" repeats only the request just before it
+            last = next((m["text"] for m in reversed(self.memory.messages) if m["role"] == "user"), "")
+            hint, pre = route(user_text, last)  # which tool fits, when it's obvious; the person never sees this note
+            if hint:
+                log.debug("Tool hint: %s", hint)
+                asked = f"{user_text}\n\n(Note from the app, not the person: {hint}.)"
+        messages = [{"role": "system", "content": system_prompt(self.persona, self.memory.context(user_text, self.recall_chats)) + note},
+                    {"role": "user", "content": asked}]
+        said, done, nudged = False, set(), False  # done: actions already carried out for this request
+        ran: list[tuple[str, dict]] = []
+        if pre and pre[0] in schemas:  # the lookup, run before the model answers, as if it had asked for it
+            result = run_tool(*pre)
+            done.add(call_key(*pre))
+            messages += [{"role": "assistant", "content": "", "tool_calls": [{"function": {"name": pre[0], "arguments": pre[1]}}]},
+                         {"role": "tool", "content": json.dumps(result), "tool_name": pre[0]}]
+        for rnd in range(MAX_TOOL_ROUNDS + 1):
+            msg = self._chat(messages, tools)
+            text, calls = (msg.get("content") or "").strip(), [parse_call(c, schemas) for c in msg.get("tool_calls") or []]
+            if calls and tools:
+                # Small models sometimes run off and call tool after tool. A repeated call ends the list; a first
+                # answer may hold up to FIRST_ROUND_CALLS actions, later rounds a couple of new ones. Past that,
+                # nothing more runs and the model only confirms what was done.
+                seen, kept = set(done), []
+                for c in calls:
+                    if call_key(*c) in seen:
+                        break
+                    seen.add(call_key(*c))
+                    kept.append(c)
+                if len(kept) > (FIRST_ROUND_CALLS if rnd == 0 else LATER_ROUND_CALLS) or (rnd > 0 and len(kept) < len(calls)):
+                    log.warning("Ignored runaway tool calls: %s", ", ".join(n for n, _ in calls))
+                    if rnd == 0:  # nothing was done yet: say so instead of guessing which ones were meant
+                        yield "text", "Sorry, I got that muddled. Say it again?"
+                        return
+                    msg = self._chat(messages + [{"role": "user", "content": RUNAWAY_NOTE}], None)
+                    text, kept = (msg.get("content") or "").strip(), []
+                elif len(kept) < len(calls):
+                    log.warning("Dropped repeated tool calls after %s", ", ".join(n for n, _ in kept))
+                    msg = dict(msg, tool_calls=msg["tool_calls"][:len(kept)])
+                calls = kept
+            if not calls and not done and DONE_TAIL.sub("", text).strip():
+                text = DONE_TAIL.sub("", text).strip()  # "Canberra. Done, Master." -> "Canberra."
+            text = fix_weekdays(text)
+            if self.solo:
+                text = cap_words(speakable(text))
+            if (tools and not calls and not done and not QUESTION.search(user_text)
+                    and (CLAIMS_DONE.search(text) and len(text.split()) <= CLAIM_MAX_WORDS or PROMISES.search(text))):
+                # It says it did something but ran no action: nothing happened. Send it back once to act.
+                if not nudged:
+                    log.warning("Claimed %r without acting: asking again", text[:60])
+                    nudged = True
+                    messages += [{"role": "assistant", "content": text}, {"role": "user", "content": NO_ACTION_NOTE}]
+                    continue
+                log.warning("Claimed an action twice without doing it: %r", text[:60])
+                text = "Sorry, I couldn't do that. Please say it another way."
+            if text:
+                said = True
+                yield "text", text
+            if not calls or not tools:
+                return
+            messages.append(msg)
+            for name, args in calls:
+                done.add(call_key(name, args))
+                if name not in ANSWERS:  # computer actions, for "do it again"
+                    self.last_calls.append((name, args))
+                result = run_tool(name, args)
+                messages.append({"role": "tool", "content": json.dumps(result), "tool_name": name})
+            if said:
+                yield "text", " "
+
+
+def local_brain(memory: Memory) -> Brain:
+    """The one brain of LOCAL_ONLY mode: the local model does commands, questions, lookups and conversation."""
+    url, model = os.getenv("OLLAMA_URL", OLLAMA_URL).strip() or OLLAMA_URL, os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).strip() or OLLAMA_MODEL
+    brain = OllamaBrain(memory, SOLO_PERSONA, SOLO_TEMPERATURE, url, model, SOLO_REPLY_TOKENS, SOLO_HISTORY)
+    brain.recall_chats = False  # saved facts only; the recent exchanges come in through the history note
+    brain.solo = True
+    return brain
+
+
+def jarvis_brain(memory: Memory) -> Brain:
+    """Jarvis: a local model when JARVIS_BRAIN=auto finds Ollama with the model pulled (or =ollama), else Gemini.
+    With LOCAL_ONLY there is no Gemini fallback: the local model does everything."""
+    want = os.getenv("JARVIS_BRAIN", "auto").strip().lower()
+    url, model = os.getenv("OLLAMA_URL", OLLAMA_URL).strip() or OLLAMA_URL, os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).strip() or OLLAMA_MODEL
+    if LOCAL_ONLY:
+        if not ollama_ready(url, model):
+            sys.exit(f"LOCAL_ONLY is on but Ollama with {model} isn't available (see {OLLAMA_LOG}).")
+        return local_brain(memory)
+    if want in ("auto", "ollama") and (want == "ollama" or ollama_ready(url, model)):
+        brain = OllamaBrain(memory, PERSONA, 0.4, url, model)
+        brain.recall_chats = False  # commands: saved facts only; old chat replies get copied by a small model
+        return brain
+    if want == "auto":
+        log.info("Jarvis runs on Gemini (install Ollama and pull %s to go offline)", model)
+    try:
+        chain = model_chain(os.getenv("GEMINI_MODELS") or JARVIS_GEMINI_MODELS)
+        pinned = model_chain(os.getenv("GEMINI_MODEL", ""))  # an older single-model setting goes first
+        brain = GeminiBrain(memory, PERSONA, 0.4, "GEMINI_API_KEY", models=list(dict.fromkeys(pinned + chain)))
+        brain.recall_chats = False
+        return brain
+    except RuntimeError as e:
+        sys.exit(str(e))
+
+
+def chat_brain(memory: Memory) -> Brain:
+    """The chat character: Gemini on the main key (GEMINI_API_KEY); CHAT_GEMINI_API_KEY only if that one isn't set."""
+    return GeminiBrain(memory, CHAT_PERSONA, 0.7, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
+                       models=model_chain(os.getenv("CHAT_GEMINI_MODELS") or CHAT_GEMINI_MODELS))
+
+
+def model_chain(text: str) -> list[str]:
+    """'a, b,c' -> ['a', 'b', 'c'] (also takes a single model, or the old 'model  (comment)' style)."""
+    return [m.strip().split()[0] for m in text.split(",") if m.strip()]
