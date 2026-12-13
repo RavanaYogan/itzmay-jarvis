@@ -9,6 +9,10 @@ with a man's voice: switch to him for questions, doubts and conversation, and ba
 Jarvis runs fully offline on a local model (Qwen3 4B through Ollama); without it he uses Google's Gemini on its free tier.
 Ravana talks through Gemini with his own free key. Speech recognition, voices and memory always run on your own PC.
 
+<p align="center">
+  <img src="docs/jarvis-demo.webp" width="640" alt="Jarvis demo: typing Hey Jarvis wakes the orange orb into the red Jarvis hologram face, Switch to Ravana turns it into the blue Ravana face, and Go to sleep folds it back into the orb">
+</p>
+
 ---
 
 ## What's done so far
