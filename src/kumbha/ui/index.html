@@ -627,21 +627,14 @@
     }, 2.5);
   }
 
-  // an earring like Shiva's kundala: a thick round hoop with a bead where it hangs from the lobe
+  // an earring: a small white dot, slightly domed
   function earringMap() {
-    const W = 256, c = W / 2;
-    const ring = (g, r, width, color) => { g.strokeStyle = color; g.lineWidth = width; g.beginPath(); g.arc(c, c + 6, r, 0, Math.PI * 2); g.stroke(); };
-    return ornamentMap(W, W, (g) => {
-      ring(g, W * .36, W * .17, "#fff");
-      g.fillStyle = "#fff"; g.beginPath(); g.arc(c, W * .1, W * .08, 0, Math.PI * 2); g.fill();
-    }, (g) => {
-      for (let k = 0; k < 8; k++) ring(g, W * .36, W * .17 * (1 - k / 8), `rgb(${110 + k * 20},${110 + k * 20},${110 + k * 20})`);  // a rounded tube
-      for (let k = 0; k < 16; k++) {  // small beads round the hoop
-        const a = k / 16 * Math.PI * 2; g.fillStyle = "#fff"; g.beginPath(); g.arc(c + Math.cos(a) * W * .36, c + 6 + Math.sin(a) * W * .36, W * .025, 0, Math.PI * 2); g.fill();
-      }
-      const gr = g.createRadialGradient(c, W * .09, 0, c, W * .1, W * .08);
-      gr.addColorStop(0, "#fff"); gr.addColorStop(1, "#888"); g.fillStyle = gr; g.beginPath(); g.arc(c, W * .1, W * .08, 0, Math.PI * 2); g.fill();
-    }, 1.5);
+    const W = 64, c = W / 2;
+    return ornamentMap(W, W, (g) => { g.fillStyle = "#fff"; g.beginPath(); g.arc(c, c, W * .42, 0, Math.PI * 2); g.fill(); }, (g) => {
+      const gr = g.createRadialGradient(c, c, 0, c, c, W * .42);
+      gr.addColorStop(0, "#fff"); gr.addColorStop(1, "#999");
+      g.fillStyle = gr; g.beginPath(); g.arc(c, c, W * .42, 0, Math.PI * 2); g.fill();
+    }, 1);
   }
 
   // `parts`: the face pieces drawn into the height map. Places the crown and earrings on the head bone; returns show(on).
@@ -687,17 +680,17 @@
 
     headB.attach(crown);
 
-    // earrings: a hoop hanging from each lobe, at the side of the jaw, facing the front
-    const lobeY = eyeY - ed * .55, size = ed * .62, ringMap = earringMap();
+    // earrings: a small white dot on each lobe, at the side of the jaw, facing the front
+    const lobeY = eyeY - ed * .55, size = ed * .17, studMap = earringMap();
     let ear = 0;  // the head's half width at the lobes
     for (const [k] of front) { const [i, j] = k.split(",").map(Number); if (Math.abs(j * CELL - lobeY) < CELL) ear = Math.max(ear, Math.abs(i * CELL - cx)); }
     for (const s of [-1, 1]) {
       const ex = cx + s * ear * .97, ez = skinZ(ex - s * ed * .1, lobeY);  // just in front of the skin by the ear
-      const ring = ornamentMesh(64, 64, (u, t) => {
-        const x = ex + (u - .5) * size, y = lobeY - size * .9 + size * t;
+      const stud = ornamentMesh(16, 16, (u, t) => {
+        const x = ex + (u - .5) * size, y = lobeY + (t - .5) * size;
         return [new THREE.Vector3(x, y, Math.max(isFinite(ez) ? ez : cz, skinZ(x, y) + ed * .03)), new THREE.Vector3(0, 0, 1)];
-      }, ringMap, ed * .06);
-      headB.attach(ring);
+      }, studMap, ed * .04);
+      headB.attach(stud);
     }
     if (PARAMS.has("debug")) console.log("ornaments", JSON.stringify({ eyeY, ed, top, side, cz, foreZ, ear, lobeY }));
     return (on) => { ORN_SHOW.value = on ? 1 : 0; };
