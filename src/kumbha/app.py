@@ -76,7 +76,7 @@ FULLSCREEN = os.getenv("CARD", "fullscreen").strip().lower() != "window"
 HOTKEY = os.getenv("KUMBHA_HOTKEY", "ctrl+alt+k").strip() or "ctrl+alt+k"
 # standby: listen for "Hey Kumbha" / "Wake up, Kumbhakarna" (what's heard then is never kept or logged)
 VOICE_WAKE = os.getenv("VOICE_WAKE", "on").strip().lower() not in ("off", "0", "no", "false")
-NAME = "Kumbhakarna"  # his name on the card; "Kumbha" for short
+NAME = "Kumbha"  # his name on the card (Kumbhakarna in full)
 FOLLOW_UP_S = float(os.getenv("FOLLOW_UP_S", "20"))  # how long Kumbha waits for a follow-up before sleeping
 CHAT_IDLE_S = float(os.getenv("CHAT_IDLE_S", "180"))  # Ravana's conversation mode: he keeps listening this long in silence
 BARGE_IN = os.getenv("BARGE_IN", "on").strip().lower() != "off"
@@ -422,7 +422,7 @@ class Engine:
                 self.hub.emit(type="user", text=text)
                 log.info("You: %s", text)
                 if self.switch(who) and not rest:
-                    self.speaker.say(self.hello() if who == "chat" else f"{NAME} is awake, {A.title()}. Ready for your command.")
+                    self.speaker.say(self.hello() if who == "chat" else f"Kumbhakarna is awake, {A.title()}. Ready for your command.")
                 self.speaker.wait()
                 self.hub.emit(type="done")
                 text = rest or None
@@ -640,7 +640,7 @@ def main() -> None:
     setup_logging()
     url = f"http://{HOST}:{PORT}"
     if already_running():
-        log.warning("Kumbhakarna is already running at %s; opening its window (close the old one first to restart)", url)
+        log.warning("Kumbha is already running at %s; opening its window (close the old one first to restart)", url)
         if not a.no_window:
             open_window(url, full=FULLSCREEN)
         return
@@ -654,7 +654,7 @@ def main() -> None:
         log.info("Hotkey: %s", HOTKEY)
     except Exception:
         log.exception("Could not register hotkey %s; use the card's button instead", HOTKEY)
-    log.info("Kumbhakarna UI at %s  (Ctrl+C to quit)", url)
+    log.info("Kumbha UI at %s  (Ctrl+C to quit)", url)
     if not a.no_window:
         open_window(url, full=FULLSCREEN)
     try:
