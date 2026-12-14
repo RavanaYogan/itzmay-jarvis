@@ -1,8 +1,8 @@
 """Voice assistant: mic -> Whisper -> Gemini -> voice (stock male voice, or my cloned voice later).
 
-Run:  uv run python -m jarvis.assistant          (talk)
-      uv run python -m jarvis.assistant --text   (type instead of talking)
-Needs GEMINI_API_KEY in itzmay/.env (see jarvis/brains.py). The voice is picked by JARVIS_VOICE (see jarvis/voices.py).
+Run:  uv run python -m kumbha.assistant          (talk)
+      uv run python -m kumbha.assistant --text   (type instead of talking)
+Needs GEMINI_API_KEY in itzmay/.env (see kumbha/brains.py). The voice is picked by KUMBHA_VOICE (see kumbha/voices.py).
 """
 
 import argparse
@@ -24,12 +24,12 @@ import sounddevice as sd
 import soundfile as sf
 from faster_whisper import WhisperModel
 
-from jarvis import ROOT
-from jarvis.brains import LOCAL_ONLY, REMEMBER, Brain, Memory, chat_name, jarvis_brain, thought_title
-from jarvis.log import setup_logging
-from jarvis.record_voice import db
-from jarvis.tools import Tools, password_ok
-from jarvis.voices import CloneVoice, StockVoice, make_voice
+from kumbha import ROOT
+from kumbha.brains import LOCAL_ONLY, REMEMBER, Brain, Memory, chat_name, kumbha_brain, thought_title
+from kumbha.log import setup_logging
+from kumbha.record_voice import db
+from kumbha.tools import Tools, password_ok
+from kumbha.voices import CloneVoice, StockVoice, make_voice
 
 log = logging.getLogger(__name__)
 
@@ -42,34 +42,38 @@ FILLER_AFTER_S = 2.0  # say a short "let me think" if the answer takes longer th
 FILLERS = ["One moment.", "On it.", "Working on it.", "Just a second."]
 BARGE_IN_DB = 12  # how much louder than the playback echo the person must be to interrupt
 MIC_BUFFER_S = 30  # audio kept while nobody reads the mic (the oldest is dropped)
-CARRY_S = 0.6  # audio before a barge-in that starts the next turn (the words that cut Jarvis off)
+CARRY_S = 0.6  # audio before a barge-in that starts the next turn (the words that cut Kumbha off)
 SPEECH_FLOOR_DB = -48  # the mic must get at least this loud to count as talking, however quiet the room
 SPEECH_CEILING_DB = -24  # ...and never needs to get louder than this, however noisy the room (else it goes deaf)
 NOISE_WINDOW_S = 3  # the room's noise is measured over the last few seconds of not talking
 NOISE_PERCENTILE = 30  # the quiet part of those seconds: clicks, voices and bangs don't count as the room
-ECHO_WINDOW_S = 6.0  # for this long after Jarvis spoke, a transcript that matches his words is his own echo
+ECHO_WINDOW_S = 6.0  # for this long after Kumbha spoke, a transcript that matches his words is his own echo
 NO_SPEECH = 0.6  # Whisper's no-speech probability above which a turn is noise, not words
 HALLUCINATIONS = {"you", "thank you", "thanks", "thank you for watching", "thanks for watching", "bye", "okay", "so",
                   "subtitles by the amara org community", "please subscribe", "the end", "hmm", "mm", "uh", "um"}
 WORDS = re.compile(r"[^a-z0-9' ]+")
-# how Whisper has heard "hey Jarvis" (e.g. "Here's RVS" on 13 Nov); only matched at the very start of a turn
-WAKE_PREFIX = re.compile(r"^\s*(?:(?:hey|hi|hello|ok|okay|here'?s|he'?s|a|yo|pay|ray|hay|hai)[\s,]+)?"
-                         r"(?:jarvis|jervis|jarvas|jarves|javis|jarvi|javi|jarvees|harvis|charvis|travis|rvs|r\.v\.s\.?)\b[\s,.!?-]*", re.I)
-# how Whisper hears the chat character's name without the name hint (tested 13 Nov: six voices, room noise)
-JARVIS_HEARD = r"(?:jarvis|jervis|jarvas|jarves|javis|jarvi|javi|java|jave|jarve|jarway|jarvees|harvis|charvis)"
+# his two names as Whisper may write them: "Kumbha" (Kumba, Koomba, Cumba, Gumba, Kumbh, Kumber) and
+# "Kumbhakarna" (Kumbakarna, Kumbha Karna, Kumbhakaran, Kumbkaran)
+KUMBHA_NAME = r"[kcg](?:u|oo|o)mb(?:ha?|aa?|ah|er)"  # never a bare "comb"
+KUMBHA_HEARD = rf"(?:[kcg](?:u|oo|o)mbh?a?[\s-]?k[ae]ra?n(?:a|ah|an)?|{KUMBHA_NAME})"
+# the wake phrase, only at the very start of a turn: "Hey Kumbha", "Wake up, Kumbhakarna", "Kumbhakarna, wake up"
+WAKE_PREFIX = re.compile(rf"^\s*(?:(?:hey|hi|hello|ok|okay|yo|hay|hai|a)[\s,]+|wake(?:[\s-]*up)?[\s,]+)?"
+                         rf"{KUMBHA_HEARD}\b(?:[\s,]+wake(?:[\s-]*up)?\b)?[\s,.!?-]*", re.I)
 NAME_VARIANTS = {"ravana": ["revana", "revane", "ravane", "ravanah", "ravanay", "rabana", "revvano", "revano", "ravano",
                             "ravanna", "raavana", "rawana", "ravan", "ravena", "ravenna"]}
 MOUTH_DT = 0.04  # lip-sync frame length (s)
 ROUND_FROM, WIDE_FROM = 0.8, 0.06  # spectrum shares where "oo" rounding and "ee" widening start
-SLEEP_WORDS = re.compile(r"\b(go to sleep|that'?s all|that is all|thanks,? jarvis|thank you,? jarvis|goodbye|good bye|never mind)\b", re.I)
+SLEEP_WORDS = re.compile(r"\b(go (?:back )?to sleep|that'?s all|that is all|thanks,? kumbh\w*|thank you,? kumbh\w*|goodbye|good bye|"
+                         r"never mind)\b", re.I)
 GREETINGS = ["Welcome back, {title}. Good {part}. Ready when you are.", "Good {part}, {title}. Ready when you are.",
-             "Yes, {title}? Ready for your command.", "At your service, {title}. What do you need?"]
+             "Yes, {title}? Ready for your command.", "At your service, {title}. What do you need?",
+             "I'm awake, {title}. What do you need?"]
 GOODBYES = ["Standing by, {title}.", "Okay, {title}. Call me when you need me.", "Going on standby, {title}."]
 
 
 def title() -> str:
-    """How Jarvis addresses the person (JARVIS_TITLE in .env, "Master" by default)."""
-    return os.getenv("JARVIS_TITLE", "Master").strip() or "Master"
+    """How Kumbha addresses the person (KUMBHA_TITLE in .env, "Master" by default)."""
+    return os.getenv("KUMBHA_TITLE", "Master").strip() or "Master"
 
 
 def greeting() -> str:
@@ -85,13 +89,13 @@ def goodbye() -> str:
 def parse_switch(text: str, current: str) -> tuple[str | None, str]:
     """Who the person wants to talk to, and what's left to answer.
 
-    "hey Jarvis" / "switch to Jarvis" / "switch back" / "command mode" -> "jarvis"; "switch to the other mode" /
+    "hey Kumbha" / "switch to Kumbhakarna" / "switch back" / "command mode" -> "kumbha"; "switch to the other mode" /
     "switch to Ravana" / "to Ravana" / "Ravana" / "hey Ravana" / "chat mode" / "conversation mode" -> "chat";
     a bare "switch" swaps. (None, text) when it isn't a switch."""
     own = chat_name().lower()
     name = "(?:" + "|".join(re.escape(n) for n in [own, *NAME_VARIANTS.get(own, [])]) + ")"
     hey = r"(?:hey|hi|hello|ok|okay)[\s,]+"
-    lead = rf"^(?:{hey}jarvis[\s,.!]*)?(?:can you\s+|please\s+)?"
+    lead = rf"^(?:{hey}kumbha[\s,.!]*)?(?:can you\s+|please\s+)?"
     t = text.strip()
     rules = [
         ("chat", rf"{lead}(?:switch|change|go)\s+(?:over\s+)?(?:to|the)\s+"  # Whisper sometimes writes "switch the ..."
@@ -99,27 +103,32 @@ def parse_switch(text: str, current: str) -> tuple[str | None, str]:
                  rf"(?:chat|conversation|talk(?:ing)?)(?:\s+(?:mode|person|one|assistant|character))?\b)"),
         ("chat", rf"{lead}(?:(?:switch|change|go|talk)(?:\s+it)?\s+)?(?:over\s+)?(?:to|too|two|do|du)\s+{name}\b"),  # "(switch) to Ravana"
         ("chat", rf"^(?:{hey}{name}\b|(?:let me\s+)?talk\s+to\s+{name}\b|(?:chat|conversation|talk(?:ing)?)\s+mode\b|{name}[\s.!?]*$)"),
-        # "switch the Java", "switch to Jarway": how Whisper hears "switch to Jarvis" in Indian voices (19 Nov test)
-        ("jarvis", rf"^(?:(?:switch|change|go)(?:\s+it)?\s+(?:back\s+)?(?:to|the|too|two)\s+{JARVIS_HEARD}\b|switch\s+back\b|"
-                   rf"command[\s-]+mo(?:de|ve)\b|{hey}jarvis\b)"),
+        ("kumbha", rf"^(?:(?:switch|change|go)(?:\s+it)?\s+(?:back\s+)?(?:to|the|too|two)\s+{KUMBHA_HEARD}\b|switch\s+back\b|"
+                   rf"command[\s-]+mo(?:de|ve)\b|{hey}kumbha\b)"),
         ("toggle", r"^(?:switch|swap)(?:\s+(?:modes?|characters?|over))?[\s.!]*$"),
     ]
     for who, rx in rules:
         m = re.match(rx, t, re.I)
         if m:
             if who == "toggle":
-                who = "chat" if current == "jarvis" else "jarvis"
+                who = "chat" if current == "kumbha" else "kumbha"
             rest = re.sub(r"^[\s,.!?-]+", "", t[m.end():])
             return who, rest
     return None, text
 
 
 def normalize_wake(text: str) -> str:
-    """A misheard "hey Jarvis" at the start ("Here's RVS, open YouTube") becomes "hey Jarvis, open YouTube",
-    so it's treated as the wake/switch phrase instead of confusing the brain. Only known mishearings count:
-    a fuzzy match would also eat real words ("hey Davis", "hey what's")."""
+    """A wake phrase at the start ("Wake up, Kumbhakarna, open YouTube", "Hey Kumba, open YouTube") becomes
+    "hey Kumbha, open YouTube", so it's treated as the wake/switch phrase instead of confusing the brain. Only
+    known spellings count: a fuzzy match would also eat real words ("hey Davis", "hey what's")."""
+    rest = wake_rest(text)
+    return f"hey Kumbha{', ' if rest else ''}{rest}" if rest is not None else text
+
+
+def wake_rest(text: str) -> str | None:
+    """What follows the wake phrase ("" for the phrase alone), or None when the text doesn't start with it."""
     m = WAKE_PREFIX.match(text)
-    return f"hey Jarvis{', ' if text[m.end():].strip() else ''}{text[m.end():].strip()}" if m else text
+    return text[m.end():].strip() if m else None
 
 
 def plain(text: str) -> str:
@@ -127,17 +136,19 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", WORDS.sub(" ", text.lower())).strip()
 
 
-def transcribe(stt: WhisperModel, audio: np.ndarray) -> str:
-    """Words in the audio, or "" when Whisper thinks it was noise (it invents phrases like "Thank you" then)."""
+def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True) -> str:
+    """Words in the audio, or "" when Whisper thinks it was noise (it invents phrases like "Thank you" then).
+    keep=False: not kept in data/heard (standby, when the mic hears the room and not someone talking to him)."""
     # the names as hotwords: without them Whisper writes "Ravana" as "Revana", "Rabana"... (and it adds no names to noise)
-    hot = "Jarvis" if LOCAL_ONLY else f"Jarvis, {chat_name()}"  # the chat character's name only while it's on
+    hot = "Kumbha, Kumbhakarna" if LOCAL_ONLY else f"Kumbha, Kumbhakarna, {chat_name()}"  # the chat character only while on
     segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot)[0])
     text = " ".join(s.text for s in segs).strip()
     if not segs:
         return ""
     quiet, logp = max(s.no_speech_prob for s in segs), min(s.avg_logprob for s in segs)
     log.debug("Heard %r (no-speech %.2f, logprob %.2f)", text, quiet, logp)
-    save_heard(audio, text)
+    if keep:
+        save_heard(audio, text)
     if quiet > NO_SPEECH or logp < -1.2 or plain(text) in HALLUCINATIONS:
         log.info("Ignored as noise: %r", text)
         return ""
@@ -173,14 +184,14 @@ class Listener:
     """The microphone.
 
     During a conversation (see session) one stream stays open and feeds a queue that listening and barge-in
-    watching read in turn, so nothing said in between is lost: the words that cut Jarvis off become the start
+    watching read in turn, so nothing said in between is lost: the words that cut Kumbha off become the start
     of the next turn. In standby the mic is closed."""
 
     def __init__(self) -> None:
         self.noise_db = -60.0
-        self.echo_db = -120.0  # how loud Jarvis's own voice is in the mic, learnt while he talks (per conversation)
+        self.echo_db = -120.0  # how loud Kumbha's own voice is in the mic, learnt while he talks (per conversation)
         self.q: queue.Queue = queue.Queue(maxsize=int(MIC_BUFFER_S * SR / BLOCK))
-        self.carry: list[np.ndarray] = []  # audio of the person talking over Jarvis
+        self.carry: list[np.ndarray] = []  # audio of the person talking over Kumbha
         self.stream: sd.InputStream | None = None
 
     def _on_audio(self, data, frames, t, status) -> None:
@@ -242,7 +253,7 @@ class Listener:
         """Wait for speech, return it once you pause for ~0.8 s.
 
         None if `stop` is set first, or if nobody starts talking within `wait_s` seconds. If the person
-        just talked over Jarvis, that speech is the start of this turn."""
+        just talked over Kumbha, that speech is the start of this turn."""
         start_th = self.start_level()
         stop_frames = int(0.8 * SR / BLOCK)
         pre = int(0.8 * SR / BLOCK)  # kept from before the start: a soft "switch" in a noisy room
@@ -252,7 +263,7 @@ class Listener:
         with self.session():
             if self.carry:
                 buf, self.carry = self.carry, []
-                log.debug("Turn starts with %.1f s said over Jarvis", len(buf) * BLOCK / SR)
+                log.debug("Turn starts with %.1f s said over Kumbha", len(buf) * BLOCK / SR)
             else:
                 self._drain()  # older audio isn't part of this turn
                 buf = []
@@ -285,9 +296,9 @@ class Listener:
                     return np.concatenate(buf)
 
     def watch(self, speaker: "Speaker", stop: threading.Event, hold_s: float = 0.4) -> bool:
-        """While Jarvis talks, return True as soon as the person talks over him (False once `stop` is set).
+        """While Kumbha talks, return True as soon as the person talks over him (False once `stop` is set).
 
-        The mic also hears Jarvis through the speakers. The loud part of what it hears while he talks is
+        The mic also hears Kumbha through the speakers. The loud part of what it hears while he talks is
         the echo level (kept for the whole conversation, so short sentences can't fool it) and only sound
         well above that counts. Works best with headphones. The speech that interrupted is kept in
         `carry` for the next listen()."""
@@ -312,7 +323,7 @@ class Listener:
                 th = max(self.echo_db + BARGE_IN_DB, self.noise_db + 15)
                 run = run + 1 if lv > th else 0
                 if run >= need:
-                    log.info("Talked over Jarvis (%.0f dB, his echo ~%.0f dB)", lv, self.echo_db)
+                    log.info("Talked over Kumbha (%.0f dB, his echo ~%.0f dB)", lv, self.echo_db)
                     self.carry = list(recent)  # the queue keeps filling until listen() takes over
                     return True
         return False
@@ -386,7 +397,7 @@ class Speaker:
             self.q.put(text)
 
     def is_echo(self, heard: str) -> bool:
-        """True if `heard` is (the start of) something Jarvis just said: the mic picked up his own voice."""
+        """True if `heard` is (the start of) something Kumbha just said: the mic picked up his own voice."""
         if not self.playing and time.monotonic() - self.last_played > ECHO_WINDOW_S:
             return False
         h = plain(heard)
@@ -510,7 +521,7 @@ def reply(brain: Brain, speaker: Speaker, user_text: str, on_text=None, on_thoug
         on_text(tail)
     if not cut:
         speaker.say(pending + tail)
-    log.info("Jarvis: %s", answer.strip())
+    log.info("Kumbha: %s", answer.strip())
     log.debug("Brain finished in %.1fs", time.perf_counter() - t0)
     if full.strip():
         for fact in brain.finish(user_text, full):
@@ -543,9 +554,9 @@ def main() -> None:
     a = ap.parse_args()
     setup_logging()
 
-    brain = jarvis_brain(Memory())
+    brain = kumbha_brain(Memory())
     speaker = Speaker(make_voice())
-    secret = os.getenv("JARVIS_PASSWORD", "").strip()
+    secret = os.getenv("KUMBHA_PASSWORD", "").strip()
     # the password can only be typed here (hidden); in voice mode risky actions are refused
     tools = Tools(say=speaker.say, ask_password=(lambda what: password_ok(getpass.getpass(f"{what} - password: "), secret))
                   if a.text else None)

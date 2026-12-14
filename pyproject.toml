@@ -1,5 +1,5 @@
 [project]
-name = "jarvis"
+name = "kumbha"
 version = "0.1.0"
 description = "Local Tamil + English voice assistant in my own voice"
 requires-python = ">=3.11,<3.12"
@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [project.scripts]
-jarvis = "jarvis.app:main"
+kumbha = "kumbha.app:main"
 
 [build-system]
 requires = ["uv_build>=0.12.1,<0.13.0"]

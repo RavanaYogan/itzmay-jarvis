@@ -1,6 +1,6 @@
 """Start the GPT-SoVITS TTS server (port 9880) with my newest trained voice.
 
-Run:  uv run python -m jarvis.voice_server [--exp yogan_en] [--base]
+Run:  uv run python -m kumbha.voice_server [--exp yogan_en] [--base]
 --base uses the untrained v2Pro model (zero-shot from the reference clip only).
 """
 
@@ -11,8 +11,8 @@ import re
 import subprocess
 from pathlib import Path
 
-from jarvis import ROOT
-from jarvis.log import setup_logging
+from kumbha import ROOT
+from kumbha.log import setup_logging
 
 log = logging.getLogger(__name__)
 

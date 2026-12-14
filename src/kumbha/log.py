@@ -1,4 +1,4 @@
-"""Shared logging: short lines on the console, full detail in logs/jarvis.log.
+"""Shared logging: short lines on the console, full detail in logs/kumbha.log.
 
 Every script calls setup_logging() once in main(), then uses log = logging.getLogger(__name__).
 """
@@ -7,9 +7,9 @@ import logging
 import sys
 from logging.handlers import RotatingFileHandler
 
-from jarvis import ROOT
+from kumbha import ROOT
 
-LOG_FILE = ROOT / "logs" / "jarvis.log"
+LOG_FILE = ROOT / "logs" / "kumbha.log"
 QUIET = ("huggingface_hub","httpx", "httpcore", "httpx2", "httpcore2", "urllib3", "google_genai", "faster_whisper", "phonemizer", "kokoro_onnx")
 
 

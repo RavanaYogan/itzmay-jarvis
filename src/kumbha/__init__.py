@@ -1,4 +1,4 @@
-"""Jarvis voice assistant package."""
+"""Kumbha voice assistant package."""
 
 import importlib.util
 import os

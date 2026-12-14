@@ -1,7 +1,7 @@
-"""Computer actions Jarvis can take, offered to the model as function calls.
+"""Computer actions Kumbha can take, offered to the model as function calls.
 
 Simple actions run at once: apps, websites, searches, volume, brightness, media keys, windows, screenshots,
-lock, timers, system status and phone calls through the paired mobile (Phone Link; contacts in data/contacts.json). Shutdown, restart and sign-out first ask for the password (JARVIS_PASSWORD in
+lock, timers, system status and phone calls through the paired mobile (Phone Link; contacts in data/contacts.json). Shutdown, restart and sign-out first ask for the password (KUMBHA_PASSWORD in
 .env), typed in the card only, never spoken. The check happens here on the PC: the model never sees the
 password, and it is never logged or stored.
 Nothing here deletes or removes anything, and there is no terminal access yet.
@@ -29,19 +29,19 @@ import screen_brightness_control as sbc
 from google.genai import types
 from pycaw.pycaw import AudioUtilities
 
-from jarvis import ROOT
-from jarvis import knowledge as K
+from kumbha import ROOT
+from kumbha import knowledge as K
 
 log = logging.getLogger(__name__)
 
 CONTACTS_FILE = ROOT / "data" / "contacts.json"  # {"Amma": "+91 98765 43210", ...}; only names ever go to the model
 PHONE_NUMBER = re.compile(r"^\+?[0-9][0-9 ()-]{5,18}[0-9]$")
 
-CARD_TITLE = "Jarvis"  # the card's window title; window actions never touch it
+CARD_TITLE = "Kumbha"  # the card's window title; window actions never touch it
 SHUTDOWN_DELAY_S = 15  # time to say "cancel the shutdown"
 VOLUME_STEP, BRIGHTNESS_STEP = 10, 15
 SPECIAL_APPS = {"settings": "ms-settings:", "task manager": "taskmgr"}
-BROWSER = os.getenv("JARVIS_BROWSER", "brave").strip().lower() or "brave"  # "the browser" means this one
+BROWSER = os.getenv("KUMBHA_BROWSER", "brave").strip().lower() or "brave"  # "the browser" means this one
 BROWSER_EXES = {"brave": [r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
                           r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"],
                 "chrome": [r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"],
@@ -153,7 +153,7 @@ def show_new_window(before: set[int], hint: str = "", wait_s: float = 6.0) -> bo
 
 
 def windows(include_card: bool = False) -> list[tuple[int, str, str]]:
-    """Open app windows, front to back: (handle, title, program), without the Jarvis card unless asked."""
+    """Open app windows, front to back: (handle, title, program), without the Kumbha card unless asked."""
     found = []
 
     def visit(h, _):
@@ -232,7 +232,7 @@ def app_window(title: str) -> tuple[int, str, str] | None:
 
 
 def card_window() -> int | None:
-    """The Jarvis card (its Edge window), if it's open."""
+    """The Kumbha card (its Edge window), if it's open."""
     return next((h for h, title, program in windows(include_card=True)
                  if program == "msedge" and title.startswith(CARD_TITLE)), None)
 
@@ -334,7 +334,7 @@ DECLARATIONS = [types.FunctionDeclaration(name=n, description=d, parameters_json
     ("screenshot", "Take a screenshot of the screen (saved in Pictures > Screenshots).", {"type": "object", "properties": {}}),
     ("lock_pc", "Lock the computer.", {"type": "object", "properties": {}}),
     ("system_status", "Battery, CPU, memory and disk space of this PC.", {"type": "object", "properties": {}}),
-    ("set_timer", "Set a timer or reminder; when it ends Jarvis says the message aloud. Give minutes for a duration, "
+    ("set_timer", "Set a timer or reminder; when it ends Kumbha says the message aloud. Give minutes for a duration, "
                   "or at for a clock time.",
      {"type": "object", "properties": {"minutes": {"type": "number", "description": "a duration from now, e.g. 10"},
                                        "at": {"type": "string", "description": "a clock time instead, e.g. '6 PM' or '18:30'"},

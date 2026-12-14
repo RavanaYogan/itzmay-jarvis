@@ -1,19 +1,20 @@
-"""Jarvis card: always running, woken by a hotkey, talks back, sleeps again.
+"""Kumbha card: always running, woken by a hotkey, talks back, sleeps again.
 
-Run:  uv run jarvis [--no-window]      (or: uv run python -m jarvis.app)
+Run:  uv run kumbha [--no-window]      (or: uv run python -m kumbha.app)
 Serves http://127.0.0.1:8765 and opens it as an app window.
 
-Flow:  asleep --hotkey--> greeting --> listening --> thinking/speaking --> listening (follow-up) --> asleep
-- JARVIS_HOTKEY (.env, default ctrl+alt+j) wakes Jarvis; pressed again while he talks it cuts him off,
-  pressed while he listens it sends him back to sleep. Typing in the card also wakes him (without a greeting).
-- Talking over Jarvis (BARGE_IN=on) stops the playback and he listens again. Best with headphones.
-- "That's all", "go to sleep", "thanks Jarvis" or FOLLOW_UP_S seconds of silence end the conversation.
+Flow:  asleep --wake phrase or hotkey--> greeting --> listening --> thinking/speaking --> listening (follow-up) --> asleep
+- "Hey Kumbha" or "Wake up, Kumbhakarna" wakes him from standby (VOICE_WAKE=off turns that off), and so does
+  KUMBHA_HOTKEY (.env, default ctrl+alt+k); pressed again while he talks it cuts him off, pressed while he
+  listens it sends him back to sleep. Typing in the card also wakes him (without a greeting).
+- Talking over Kumbha (BARGE_IN=on) stops the playback and he listens again. Best with headphones.
+- "That's all", "go to sleep", "thanks Kumbha" or FOLLOW_UP_S seconds of silence end the conversation.
   With Ravana (the chat character) it's conversation mode: he keeps listening for CHAT_IDLE_S seconds of silence.
-The voice comes from JARVIS_VOICE in .env: stock male voice by default, or my cloned voice ("clone").
+The voice comes from KUMBHA_VOICE in .env: stock male voice by default, or my cloned voice ("clone").
 
 The web server (threaded, so the live event stream and normal requests run side by side) listens on
 127.0.0.1 only. Every command endpoint needs the per-run token that is written into the card's page,
-plus our own Host/Origin and a small JSON body, so other websites open in the browser can't drive Jarvis.
+plus our own Host/Origin and a small JSON body, so other websites open in the browser can't drive Kumbha.
 """
 
 import argparse
@@ -43,12 +44,12 @@ import psutil
 import requests
 from dotenv import load_dotenv
 
-from jarvis import ROOT
-from jarvis import assistant as A
-from jarvis import brains as B
-from jarvis import tools as T
-from jarvis import voices as V
-from jarvis.log import setup_logging
+from kumbha import ROOT
+from kumbha import assistant as A
+from kumbha import brains as B
+from kumbha import tools as T
+from kumbha import voices as V
+from kumbha.log import setup_logging
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ HOST = "127.0.0.1"  # this PC only; never 0.0.0.0
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}  # Host header check stops DNS-rebinding pages
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
 TOKEN = secrets.token_urlsafe(32)  # new every run; only the card's own page gets it
-TOKEN_SLOT = b"__JARVIS_TOKEN__"  # placeholder in index.html
+TOKEN_SLOT = b"__KUMBHA_TOKEN__"  # placeholder in index.html
 API = {"/api/text", "/api/wake", "/api/stop", "/api/password"}
 MAX_BODY, MAX_TEXT, MAX_CODE = 16 * 1024, 2000, 128  # bytes; characters
 DRAIN_MAX = 64 * 1024  # a refused request's body is read and dropped up to this size, so the refusal arrives cleanly
@@ -67,18 +68,21 @@ PAGE_HEADERS = {  # the card may only load its own files and can't be framed by 
     "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
 UI = Path(__file__).parent / "ui" / "index.html"
 VOICE_SERVER_LOG = ROOT / "engines" / "voice_server.log"
-WINDOW_TITLE = "Jarvis"
+WINDOW_TITLE = "Kumbha"
 VENDOR_TYPES = {".js": "text/javascript", ".obj": "text/plain", ".glb": "model/gltf-binary"}
 EDGE_PROFILE = ROOT / "data" / "edge"
 load_dotenv(ROOT / ".env")
 FULLSCREEN = os.getenv("CARD", "fullscreen").strip().lower() != "window"
-HOTKEY = os.getenv("JARVIS_HOTKEY", "ctrl+alt+j").strip() or "ctrl+alt+j"
-FOLLOW_UP_S = float(os.getenv("FOLLOW_UP_S", "20"))  # how long Jarvis waits for a follow-up before sleeping
+HOTKEY = os.getenv("KUMBHA_HOTKEY", "ctrl+alt+k").strip() or "ctrl+alt+k"
+# standby: listen for "Hey Kumbha" / "Wake up, Kumbhakarna" (what's heard then is never kept or logged)
+VOICE_WAKE = os.getenv("VOICE_WAKE", "on").strip().lower() not in ("off", "0", "no", "false")
+NAME = "Kumbha"  # his name on the card (Kumbhakarna in full)
+FOLLOW_UP_S = float(os.getenv("FOLLOW_UP_S", "20"))  # how long Kumbha waits for a follow-up before sleeping
 CHAT_IDLE_S = float(os.getenv("CHAT_IDLE_S", "180"))  # Ravana's conversation mode: he keeps listening this long in silence
 BARGE_IN = os.getenv("BARGE_IN", "on").strip().lower() != "off"
 WHISPER = os.getenv("WHISPER_MODEL", "medium.en")  # best on the owner's accent (19 Nov: 15% word errors vs 18% small.en)
-PASSWORD = os.getenv("JARVIS_PASSWORD", "").strip()  # for shutdown/restart/sign-out; never logged, stored or sent to the model
-PASSWORD_WAIT_S = 30  # how long Jarvis waits for the password to be typed
+PASSWORD = os.getenv("KUMBHA_PASSWORD", "").strip()  # for shutdown/restart/sign-out; never logged, stored or sent to the model
+PASSWORD_WAIT_S = 30  # how long Kumbha waits for the password to be typed
 
 
 def voice_server_up() -> bool:
@@ -94,7 +98,7 @@ def ensure_voice_server(timeout_s: float = 240) -> bool:
     if voice_server_up():
         return True
     log.info("Starting the cloned-voice server (log: %s)", VOICE_SERVER_LOG)
-    proc = subprocess.Popen([sys.executable, "-m", "jarvis.voice_server"], stdout=VOICE_SERVER_LOG.open("w"),
+    proc = subprocess.Popen([sys.executable, "-m", "kumbha.voice_server"], stdout=VOICE_SERVER_LOG.open("w"),
                             stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
     # voice_server spawns its own python child; /T kills the whole tree on exit
     atexit.register(lambda: subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True))
@@ -108,7 +112,7 @@ def ensure_voice_server(timeout_s: float = 240) -> bool:
 
 
 def close_old_cards() -> None:
-    """Close card windows left from an earlier run: one open while Jarvis was stopped shows Edge's
+    """Close card windows left from an earlier run: one open while Kumbha was stopped shows Edge's
     "webpage not found" page, which has none of the card's code and can't reload itself."""
     if os.name != "nt":
         return
@@ -135,7 +139,7 @@ def open_window(url: str, full: bool = True) -> None:
         return
     close_old_cards()
     # own profile folder: Edge then always starts a fresh process, so the flags are honored even when
-    # the normal Edge is already open, and Jarvis stays out of the user's browsing profile
+    # the normal Edge is already open, and Kumbha stays out of the user's browsing profile
     args = [edge, f"--user-data-dir={EDGE_PROFILE}", "--no-first-run", "--no-default-browser-check"]
     if full:
         args += [f"--app={url}?full=1", "--start-fullscreen"]
@@ -145,7 +149,7 @@ def open_window(url: str, full: bool = True) -> None:
 
 
 def focus_window() -> None:
-    """Bring the card to the front when Jarvis wakes up (best effort, Windows only)."""
+    """Bring the card to the front when Kumbha wakes up (best effort, Windows only)."""
     if os.name != "nt":
         return
     u = ctypes.windll.user32
@@ -198,7 +202,7 @@ class Engine:
         self.stt = None
         self.asking = False  # waiting for the password: barge-in is paused
         self.secret: str | None = None  # a password typed in the card
-        self.who = "jarvis"  # who answers: "jarvis" (commands) or "chat" (the conversation character)
+        self.who = "kumbha"  # who answers: "kumbha" (commands) or "chat" (the conversation character)
         self.brains: dict[str, B.Brain] = {}
         self.voices: dict = {}
 
@@ -207,10 +211,10 @@ class Engine:
         return self.brains[self.who]
 
     def names(self, who: str) -> str:
-        return "Jarvis" if who == "jarvis" else B.chat_name()
+        return NAME if who == "kumbha" else B.chat_name()
 
     def switch(self, who: str) -> bool:
-        """Hand the conversation to Jarvis or the chat character: brain, voice and the card's look."""
+        """Hand the conversation to Kumbha or the chat character: brain, voice and the card's look."""
         if who == "chat" and B.LOCAL_ONLY:
             self.speaker.say(f"{B.chat_name()} is switched off for now. I'll answer everything myself.")
             return False
@@ -227,7 +231,7 @@ class Engine:
 
     def hello(self) -> str:
         """What the active character says when woken or switched to."""
-        if self.who == "jarvis":
+        if self.who == "kumbha":
             return A.greeting()
         name = os.getenv("USER_NAME", "").strip()
         return random.choice([f"Hey{' ' + name if name else ''}. What's on your mind?",
@@ -262,7 +266,7 @@ class Engine:
             self.hub.emit(type="interrupted")
 
     def give_password(self, code: str) -> None:
-        """A password typed in the card (only taken while Jarvis is asking for one)."""
+        """A password typed in the card (only taken while Kumbha is asking for one)."""
         if self.asking:
             self.secret = code
             self.wake.set()
@@ -273,7 +277,7 @@ class Engine:
         The answer never reaches the model, the chat, the memory or the log; only accepted/refused is logged.
         The hotkey or X cancels, and so does PASSWORD_WAIT_S seconds without an answer."""
         if not PASSWORD:
-            log.warning("No JARVIS_PASSWORD in .env: refusing %s", what)
+            log.warning("No KUMBHA_PASSWORD in .env: refusing %s", what)
             self.speaker.say("No password is set up for that yet, so I won't do it.")
             return False
         self.asking, self.secret = True, None
@@ -309,7 +313,7 @@ class Engine:
     def _run(self) -> None:
         self.hub.emit(type="mic", on=False)
         self.state("starting", "Waking up the brain")
-        self.brains["jarvis"] = brain = B.jarvis_brain(B.Memory())
+        self.brains["kumbha"] = brain = B.kumbha_brain(B.Memory())
         if B.LOCAL_ONLY:  # one local brain for everything: no Gemini, no chat character
             log.info("LOCAL_ONLY: %s answers everything; %s and Gemini are off", brain.label, B.chat_name())
         else:
@@ -319,7 +323,7 @@ class Engine:
                 log.warning("Chat character off: %s", e)
         self.state("starting", "Loading the voice")
         voice = V.make_voice()
-        self.voices = {"jarvis": voice, "chat": V.make_chat_voice(voice)}
+        self.voices = {"kumbha": voice, "chat": V.make_chat_voice(voice)}
         if voice.name == "clone" and not ensure_voice_server():
             self.state("starting", "Voice server failed - text replies only")
         self.speaker = A.Speaker(voice, on_speaking=lambda: self.state("speaking"),
@@ -329,16 +333,19 @@ class Engine:
         stt = self.stt = A.WhisperModel(WHISPER, device="cuda", compute_type="float16")
         ear = self.ear = A.Listener()
         ear.calibrate()
-        self.hub.emit(type="character", who="jarvis", name="Jarvis")
+        self.hub.emit(type="character", who="kumbha", name=NAME)
         self.hub.emit(type="ready", model=brain.label)
-        log.info("Ready. Press %s to talk.", HOTKEY)
+        log.info("Ready. %s to talk.", f'Say "Hey Kumbha" or press {HOTKEY}' if VOICE_WAKE else f"Press {HOTKEY}")
 
         while True:
-            self.state("asleep", f"Press {HOTKEY} to talk, or type below")
-            self.wake.wait()
-            self.wake.clear()
+            self.state("asleep", f'Say "Hey Kumbha" or press {HOTKEY}' if VOICE_WAKE else f"Press {HOTKEY} to talk, or type below")
+            said = self._sleep(stt, ear)
             typed = self._typed()
-            if typed is None:  # woken by the hotkey: say hello
+            if said is not None and self.who != "kumbha":  # called by name: he answers, not the chat character
+                self.switch("kumbha")
+            if said:  # "Hey Kumbha, open YouTube": straight to the command
+                typed = said
+            if typed is None:  # woken by the hotkey or the wake phrase alone: say hello
                 self.state("waking", "Hey")
                 focus_window()
                 self.speaker.say(self.hello())
@@ -348,6 +355,30 @@ class Engine:
                 self._conversation(stt, ear, typed)
             self.hub.emit(type="mic", on=False)
 
+    def _sleep(self, stt, ear: A.Listener) -> str | None:
+        """Standby until the hotkey, typed text or (VOICE_WAKE) a spoken wake phrase. Returns what was said after
+        the wake phrase ("" for the phrase alone), or None when woken another way."""
+        global VOICE_WAKE
+        try:
+            if VOICE_WAKE:
+                with ear.session():
+                    while not self.wake.is_set():
+                        audio = ear.listen(stop=self.wake, max_s=8.0)
+                        if audio is None:
+                            break
+                        rest = A.wake_rest(A.transcribe(stt, audio, keep=False))
+                        if rest is not None:
+                            log.info("Woken by voice")
+                            return rest
+            else:
+                self.wake.wait()
+        except Exception:  # e.g. the mic or CUDA failing: fall back to the hotkey for this run
+            log.exception("Listening for the wake phrase failed; the hotkey still works")
+            VOICE_WAKE = False
+            self.wake.wait()
+        self.wake.clear()
+        return None
+
     def _typed(self) -> str | None:
         try:
             return self.inbox.get_nowait()
@@ -356,7 +387,7 @@ class Engine:
 
     def _conversation(self, stt, ear: A.Listener, text: str | None) -> None:
         """Answer until the person is done: silence, a sleep phrase or the hotkey while listening.
-        "Switch to the other mode", "hey Jarvis" and the like hand over between the two characters."""
+        "Switch to the other mode", "hey Kumbha", "wake up, Kumbhakarna" and the like hand over between the two characters."""
         while True:
             if text is None:
                 chat = self.who == "chat"  # conversation mode: just talk, no wake word, until a long silence
@@ -379,19 +410,19 @@ class Engine:
                         self.speaker.say("Sorry, my ears glitched. Check the log.")
                         self.speaker.wait()
                         return
-                    if text and self.speaker.is_echo(text) and not spoken_command(text):  # the mic heard Jarvis herself
+                    if text and self.speaker.is_echo(text) and not spoken_command(text):  # the mic heard Kumbha herself
                         log.info("Ignored my own voice: %r", text)
                         text = ""
                     if not text:
                         text = None
                         continue
-            text = A.normalize_wake(text)  # "Here's RVS, open YouTube" -> "hey Jarvis, open YouTube"
+            text = A.normalize_wake(text)  # "Wake up, Kumbhakarna, open YouTube" -> "hey Kumbha, open YouTube"
             who, rest = A.parse_switch(text, self.who)
             if who:
                 self.hub.emit(type="user", text=text)
                 log.info("You: %s", text)
                 if self.switch(who) and not rest:
-                    self.speaker.say(self.hello() if who == "chat" else f"Jarvis here, {A.title()}. Ready for your command.")
+                    self.speaker.say(self.hello() if who == "chat" else f"Kumbhakarna is awake, {A.title()}. Ready for your command.")
                 self.speaker.wait()
                 self.hub.emit(type="done")
                 text = rest or None
@@ -399,7 +430,7 @@ class Engine:
             if A.SLEEP_WORDS.search(text):
                 self.hub.emit(type="user", text=text)
                 log.info("You: %s", text)
-                self.speaker.say(A.goodbye() if self.who == "jarvis" else random.choice(["Talk soon.", "Okay, see you later."]))
+                self.speaker.say(A.goodbye() if self.who == "kumbha" else random.choice(["Talk soon.", "Okay, see you later."]))
                 self.speaker.wait()
                 return
             self._answer(ear, text)
@@ -411,7 +442,7 @@ class Engine:
         self.cut.clear()
         done = threading.Event()
         watcher = None
-        if BARGE_IN:  # listen for the person talking over Jarvis (not while they say the password)
+        if BARGE_IN:  # listen for the person talking over Kumbha (not while they say the password)
             def watch() -> None:
                 while ear.watch(self.speaker, done):
                     if not self.asking:
@@ -427,7 +458,7 @@ class Engine:
                     on_text=lambda p: self.hub.emit(type="delta", text=p),
                     on_thought=self.thought,
                     on_remember=lambda f: self.hub.emit(type="remembered", text=f),
-                    tools=self.tools if self.who == "jarvis" else None,  # only Jarvis touches the computer
+                    tools=self.tools if self.who == "kumbha" else None,  # only Kumbha touches the computer
                     on_action=lambda name, r: self.hub.emit(type="action", ok=bool(r.get("ok")),
                                                             text=r.get("summary") or r.get("error") or name))
         except Exception as e:  # e.g. rate limit, no credits or no internet; keep the loop alive
@@ -452,10 +483,10 @@ class Engine:
 
 
 def spoken_command(text: str) -> bool:
-    """A switch or sleep phrase of two words or more. It's acted on even when it matches what Jarvis just said:
+    """A switch or sleep phrase of two words or more. It's acted on even when it matches what Kumbha just said:
     she tells you to "say switch to Ravana", and you saying it back isn't an echo. (A lone name still can be.)"""
     t = A.normalize_wake(text)
-    return len(A.plain(t).split()) >= 2 and (A.parse_switch(t, "jarvis")[0] is not None or bool(A.SLEEP_WORDS.search(t)))
+    return len(A.plain(t).split()) >= 2 and (A.parse_switch(t, "kumbha")[0] is not None or bool(A.SLEEP_WORDS.search(t)))
 
 
 def already_running() -> bool:
@@ -468,7 +499,7 @@ def already_running() -> bool:
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False  # on Windows the default lets a second Jarvis bind the same port silently
+    allow_reuse_address = False  # on Windows the default lets a second Kumbha bind the same port silently
 
 
 def token_ok(given: str | None) -> bool:
@@ -566,7 +597,7 @@ def make_handler(hub: Hub, engine: Engine):
             origin = self.headers.get("Origin")
             if origin is not None and origin not in ALLOWED_ORIGINS:
                 return self._refuse(403, f"cross-site request from {origin[:80]}")
-            if not token_ok(self.headers.get("X-Jarvis-Token")):
+            if not token_ok(self.headers.get("X-Kumbha-Token")):
                 return self._refuse(403, "missing or wrong token")
             if self.headers.get_content_type() != "application/json":
                 return self._refuse(415, "not JSON")
@@ -609,7 +640,7 @@ def main() -> None:
     setup_logging()
     url = f"http://{HOST}:{PORT}"
     if already_running():
-        log.warning("Jarvis is already running at %s; opening its window (close the old one first to restart)", url)
+        log.warning("Kumbha is already running at %s; opening its window (close the old one first to restart)", url)
         if not a.no_window:
             open_window(url, full=FULLSCREEN)
         return
@@ -623,7 +654,7 @@ def main() -> None:
         log.info("Hotkey: %s", HOTKEY)
     except Exception:
         log.exception("Could not register hotkey %s; use the card's button instead", HOTKEY)
-    log.info("Jarvis UI at %s  (Ctrl+C to quit)", url)
+    log.info("Kumbha UI at %s  (Ctrl+C to quit)", url)
     if not a.no_window:
         open_window(url, full=FULLSCREEN)
     try:

@@ -1,8 +1,8 @@
 """How well speech recognition hears the owner's own commands: the recordings of data/scripts/commands.txt.
 
-Run:  uv run python -m jarvis.check_commands [--models medium.en,large-v3-turbo]
-Put A.m4a ... M.m4a (one per section of Jarvis_Command_Recordings.pdf) in data/voice/commands/. Each file is cut
-at the pauses between lines, every piece is transcribed the way Jarvis does it live, and the pieces are matched to
+Run:  uv run python -m kumbha.check_commands [--models medium.en,large-v3-turbo]
+Put A.m4a ... M.m4a (one per section of Kumbha_Command_Recordings.pdf) in data/voice/commands/. Each file is cut
+at the pauses between lines, every piece is transcribed the way Kumbha does it live, and the pieces are matched to
 the script in order (a re-read or a skipped line doesn't throw the rest off). Writes report.txt next to the
 recordings, and each line's clip with its correct text to clips/ (for fine-tuning Whisper on this voice later).
 """
@@ -17,8 +17,8 @@ import numpy as np
 import soundfile as sf
 from faster_whisper import WhisperModel, decode_audio
 
-from jarvis import ROOT
-from jarvis.log import setup_logging
+from kumbha import ROOT
+from kumbha.log import setup_logging
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ SR = 16000
 FRAME = 320  # 20 ms
 GAP_S, MIN_SPEECH_S, PAD_S = 0.7, 0.25, 0.15  # a pause this long ends a line; shorter blips are noise
 AUDIO_EXT = (".m4a", ".mp3", ".wav", ".aac", ".ogg", ".flac")
-HOTWORDS = "Jarvis"  # what the app gives Whisper while Jarvis is the only brain
+HOTWORDS = "Kumbha, Kumbhakarna"  # what the app gives Whisper while Kumbha is the only brain
 SKIP, MATCH_MIN = -0.35, 0.3  # alignment: cost of leaving a clip or a line unmatched; weakest acceptable match
 CONTRACTIONS = {"it's": "it is", "what's": "what is", "i'm": "i am", "can't": "cannot", "don't": "do not", "that's": "that is",
                 "how's": "how is", "let's": "let us", "you're": "you are", "i've": "i have", "isn't": "is not"}

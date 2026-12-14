@@ -1,7 +1,7 @@
-"""Text-to-speech voices. JARVIS_VOICE in .env picks one:
+"""Text-to-speech voices. KUMBHA_VOICE in .env picks one:
 
   stock  (default)  open-source male voice (Kokoro), runs locally on the CPU, no server needed
-  clone             my cloned voice through the GPT-SoVITS server (python -m jarvis.voice_server)
+  clone             my cloned voice through the GPT-SoVITS server (python -m kumbha.voice_server)
 
 Stock voice options: KOKORO_VOICE (am_michael, am_adam, am_eric, am_liam, am_onyx, bm_george,
 bm_lewis, bm_daniel ...; am_ = American, bm_ = British) and VOICE_SPEED (1.0 = normal).
@@ -20,7 +20,7 @@ import soundfile as sf
 from dotenv import load_dotenv
 from kokoro_onnx import Kokoro
 
-from jarvis import ROOT
+from kumbha import ROOT
 
 log = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class CloneVoice:
             requests.get(f"{TTS_URL}/docs", timeout=2)
             return True
         except requests.RequestException:
-            log.warning("Voice server not running - replies will be text only. Start: uv run python -m jarvis.voice_server")
+            log.warning("Voice server not running - replies will be text only. Start: uv run python -m kumbha.voice_server")
             return False
 
     def synth(self, text: str) -> tuple[np.ndarray, int] | None:
@@ -119,7 +119,7 @@ class CloneVoice:
 
 def make_voice() -> StockVoice | CloneVoice:
     load_dotenv(ROOT / ".env")
-    kind = os.getenv("JARVIS_VOICE", "stock").strip().lower()
+    kind = os.getenv("KUMBHA_VOICE", "stock").strip().lower()
     voice = CloneVoice() if kind == "clone" else StockVoice(os.getenv("KOKORO_VOICE", "am_onyx"),
                                                             float(os.getenv("VOICE_SPEED", "1.0")),
                                                             os.getenv("VOICE_FX", "ultron").strip().lower())

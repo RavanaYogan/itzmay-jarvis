@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="jarvis-token" content="__JARVIS_TOKEN__"><!-- filled in by the app for this run; sent with every command -->
-<title>Jarvis</title>
+<meta name="kumbha-token" content="__KUMBHA_TOKEN__"><!-- filled in by the app for this run; sent with every command -->
+<title>Kumbha</title>
 <style>
   /* black + red sci-fi HUD around the hologram: ringed orb offline, face through a sheet online (Three.js on #holo) */
-  :root {  /* Jarvis: red. Ravana (data-theme="chat"): blue. --rgb is the theme colour the rest is mixed from */
+  :root {  /* Kumbha: red. Ravana (data-theme="chat"): blue. --rgb is the theme colour the rest is mixed from */
     --rgb: 255, 43, 43; --red: rgb(var(--rgb)); --red-dim: rgba(var(--rgb), .18); --accent: var(--red);
     --bg: #040203; --text: #f5e9e9; --muted: #a07e80; --bubble: rgba(70, 10, 12, .6); --field: rgba(20, 5, 6, .85); --danger: #fbbf24;
     --soft: var(--soft); --soft-2: var(--soft-2); --pill-text: var(--pill-text); --text-hi: var(--text-hi); --scroll: var(--scroll); --holo-bg: #070102;
@@ -134,7 +134,7 @@
 
 <main class="card" id="card" data-state="starting">
   <header>
-    <div class="id"><span class="dot" aria-hidden="true"></span><span id="who">Jarvis</span></div>
+    <div class="id"><span class="dot" aria-hidden="true"></span><span id="who">Kumbha</span></div>
     <div class="clock" id="clock"></div>
     <span class="model" id="model">connecting</span>
   </header>
@@ -150,7 +150,7 @@
 
   <footer>
     <div class="bar">
-      <button id="mic" class="icon" aria-pressed="false" aria-label="Wake Jarvis">
+      <button id="mic" class="icon" aria-pressed="false" aria-label="Wake Kumbha">
         <svg class="on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         <svg class="off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 9.3V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 4.6 2.5M19 11a7 7 0 0 1-1.2 3.9M5 11a7 7 0 0 0 10.6 6M12 18v3M3 3l18 18"/></svg>
       </button>
@@ -176,7 +176,7 @@
   const LABEL = { starting: "Getting ready", asleep: "Standby", waking: "Online", listening: "Listening",
                   thinking: "Processing", speaking: "Speaking", error: "Fault" };
   // live animation state, written by the events below and read by the render loop
-  const S = { state: "starting", mic: 0, open: 0, env: null, envStart: 0, envDt: 40, eye: .3, mouseX: 0, mouseY: 0, who: "jarvis" };
+  const S = { state: "starting", mic: 0, open: 0, env: null, envStart: 0, envDt: 40, eye: .3, mouseX: 0, mouseY: 0, who: "kumbha" };
   let live = null;
 
   if (new URLSearchParams(location.search).get("full")) {  // desk display: clock in the header
@@ -200,15 +200,15 @@
   // glow through the sheet. If the model can't load, the generic MediaPipe face (vendor/face.obj) stands in.
   const PARAMS = new URLSearchParams(location.search);
   // each character's colours: face, its highlights, the orb (offline), the orb's highlights, the background.
-  // Jarvis is red with an orange orb; Ravana is the same look in blue with a light blue orb.
+  // Kumbhakarna is red with an orange orb; Ravana is the same look in blue with a light blue orb, plus a white crown and earrings.
   const THEMES = {
-    jarvis: { face: "#ff2a22", hot: "#ffd6cc", orb: "#ff7a18", orbHot: "#ffd9a6", bg: "#070102" },
+    kumbha: { face: "#ff2a22", hot: "#ffd6cc", orb: "#ff7a18", orbHot: "#ffd9a6", bg: "#070102" },
     chat: { face: "#2a8cff", hot: "#cce4ff", orb: "#19c3ff", orbHot: "#b0ecff", bg: "#01030a" },
   };
   for (const th of Object.values(THEMES)) for (const k in th) th[k] = new THREE.Color(th[k]);
   // the live colours every material shares; the render loop blends them between the two themes
-  const RED = THEMES.jarvis.face.clone(), HOT = THEMES.jarvis.hot.clone(), BG = THEMES.jarvis.bg.clone();
-  const ORANGE = THEMES.jarvis.orb.clone(), ORANGE_HOT = THEMES.jarvis.orbHot.clone();
+  const RED = THEMES.kumbha.face.clone(), HOT = THEMES.kumbha.hot.clone(), BG = THEMES.kumbha.bg.clone();
+  const ORANGE = THEMES.kumbha.orb.clone(), ORANGE_HOT = THEMES.kumbha.orbHot.clone();
   const SWITCH_S = 2.6;  // seconds for the face to turn round once and come back as the other character
   const TILE_ROWS = 24;  // rows of square plates from pole to pole on the orb
   const FACE_SCALE = .18, FACE_Y = .57, FACE_Z = -4;  // face.obj: centimetres -> scene units
@@ -359,7 +359,9 @@
       k += scan * 0.8;
       float lipEdge = 1.0 - smoothstep(0.0, fwidth(imp.g) * 1.5 + 1e-4, abs(imp.g - 0.5));  // the lips' outline
       k += imp.g * (0.07 + 0.1 * uSpeak) + lipEdge * (0.16 + 0.12 * uSpeak);  // lips: the face's red, a little brighter as she talks
-      vec3 c = uColor * k + uHot * (imp.b * imp.a * 0.7 + scan * 0.35);
+      float white = clamp(imp.b - 1.0, 0.0, 1.0);                     // Ravana's crown and earrings (B = 2)
+      vec3 c = uColor * k * (1.0 - white) + uHot * (min(imp.b, 1.0) * (1.0 - white) * imp.a * 0.7 + scan * 0.35);
+      c += vec3(0.92, 0.95, 1.0) * white * (k * 1.5 + 0.06);
       float shown = smoothstep(uReveal + 0.25, uReveal - 0.25, r);
       float wave = exp(-abs(r - uReveal) * 5.0) * step(0.01, uReveal) * (1.0 - smoothstep(4.0, 6.0, uReveal));
       float vign = 1.0 - smoothstep(2.4, 5.8, r);                     // the sheet fades into the dark
@@ -518,6 +520,182 @@
     }
   }
 
+  // Ravana's crown and earrings: thin shells laid over the face model and fixed to its head bone, so they turn,
+  // nod and sink with it. Each is a dense grid with its shape and relief painted on a canvas (red = shape,
+  // green = height); in the height map they mark B = 2, which the sheet draws white. Shown only for Ravana.
+  const ORN_VS = /* glsl */`
+    uniform sampler2D uMap;
+    uniform float uLift;
+    attribute vec3 aOut;
+    varying float vZ;
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      vec4 w = modelMatrix * vec4(position + aOut * textureLod(uMap, uv, 0.0).g * uLift, 1.0);
+      vZ = w.z;
+      gl_Position = projectionMatrix * viewMatrix * w;
+    }`;
+  const ORN_FS = /* glsl */`
+    uniform sampler2D uMap;
+    uniform float uBack, uRange, uShow, uFacing;
+    varying float vZ;
+    varying vec2 vUv;
+    void main() {
+      if (uShow < 0.5 || uFacing < 0.2 || texture2D(uMap, vUv).r < 0.5) discard;
+      gl_FragColor = vec4(clamp((vZ - uBack) / uRange, 0.0, 1.0), 0.0, 2.0, 1.0);
+    }`;
+  const ORN_SHOW = { value: 0 };
+
+  // paint(ctx, w, h) draws the shape in white on black; relief(ctx, w, h) its heights (white = highest)
+  function ornamentMap(w, h, paint, relief, blur) {
+    const layer = (draw, px) => {
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const g = c.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, w, h);
+      if (px) g.filter = `blur(${px}px)`;
+      draw(g, w, h);
+      return g.getImageData(0, 0, w, h).data;
+    };
+    const shape = layer(paint), high = layer((g) => {  // the relief, softened, and only inside the shape
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const r = c.getContext("2d"); r.fillStyle = "#000"; r.fillRect(0, 0, w, h); relief(r, w, h);
+      g.drawImage(c, 0, 0);
+    }, blur);
+    const px = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) { px[i * 4] = shape[i * 4]; px[i * 4 + 1] = shape[i * 4] > 127 ? high[i * 4] : 0; px[i * 4 + 3] = 255; }
+    const tex = new THREE.DataTexture(px, w, h);
+    tex.flipY = false; tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
+    return tex;
+  }
+
+  // a grid of nu x nv points; at(u, v) gives [position, outward direction] (u, v in 0..1, v up)
+  function ornamentMesh(nu, nv, at, map, lift) {
+    const pos = [], out = [], uv = [], idx = [];
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+      const [p, o] = at(i / nu, j / nv);
+      pos.push(p.x, p.y, p.z); out.push(o.x, o.y, o.z); uv.push(i / nu, 1 - j / nv);
+    }
+    for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+      const a = j * (nu + 1) + i, b = a + 1, c = a + nu + 1, d = c + 1;
+      idx.push(a, b, d, a, d, c);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("aOut", new THREE.Float32BufferAttribute(out, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
+      uniforms: { uMap: { value: map }, uLift: { value: lift }, uBack: IMP_U.uBack, uRange: IMP_U.uRange, uFacing: IMP_U.uFacing, uShow: ORN_SHOW },
+      vertexShader: ORN_VS, fragmentShader: ORN_FS }));
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+
+  // the crown: a tall temple crown (a kireedam) round the top of the head, five points, the middle one a tiered tower
+  function crownMap() {
+    const W = 1024, H = 512, peaks = [[.5, .02, .2], [.3, .36, .1], [.7, .36, .1], [.11, .56, .08], [.89, .56, .08]];  // x, top, half width
+    const BAND = .72;  // the band's top edge (share of the height, from the top)
+    const outline = (g, w, h) => {
+      g.beginPath(); g.moveTo(0, h); g.lineTo(0, BAND * h);
+      for (const [x, top, hw] of peaks) {
+        g.lineTo((x - hw * 1.15) * w, BAND * h);
+        g.quadraticCurveTo((x - hw * .9) * w, (top + (BAND - top) * .35) * h, x * w, top * h);  // curved sides, sharp tip
+        g.quadraticCurveTo((x + hw * .9) * w, (top + (BAND - top) * .35) * h, (x + hw * 1.15) * w, BAND * h);
+      }
+      g.lineTo(w, BAND * h); g.lineTo(w, h); g.closePath();
+    };
+    const gem = (g, x, y, r, k = 1) => {
+      const gr = g.createRadialGradient(x, y - r * .3, 0, x, y, r);
+      gr.addColorStop(0, `rgba(255,255,255,${k})`); gr.addColorStop(1, "rgba(150,150,150,0)");
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    };
+    return ornamentMap(W, H, (g, w, h) => {
+      g.fillStyle = "#fff"; outline(g, w, h); g.fill();
+      g.globalCompositeOperation = "destination-out";  // a hole in each side point
+      for (const [x, top, hw] of peaks.slice(1)) { g.beginPath(); g.ellipse(x * w, (top + (BAND - top) * .62) * h, hw * w * .32, (BAND - top) * h * .14, 0, 0, Math.PI * 2); g.fill(); }
+    }, (g, w, h) => {
+      g.fillStyle = "#555"; outline(g, w, h); g.fill();
+      g.fillStyle = "#999"; g.fillRect(0, (BAND + .02) * h, w, .2 * h);            // the band
+      g.fillStyle = "#bbb"; g.fillRect(0, (BAND + .03) * h, w, .025 * h); g.fillRect(0, (BAND + .17) * h, w, .025 * h);  // its rims
+      const [mx, mt, mh] = peaks[0];
+      for (let k = 1; k <= 4; k++) {  // the middle tower's tiers
+        const y = (mt + (BAND - mt) * k / 5) * h, half = mh * w * (.25 + .7 * k / 5);
+        g.fillStyle = "#c8c8c8"; g.fillRect(mx * w - half, y - 4, half * 2, 8);
+      }
+      for (let k = 0; k < 9; k++) gem(g, (k + .5) / 9 * w, (BAND + .11) * h, .03 * h * 1.6);  // jewels along the band
+      for (const [x, top] of peaks) gem(g, x * w, (top + (BAND - top) * (x === .5 ? .88 : .3)) * h, .045 * h, .9);
+      gem(g, mx * w, (mt + .05) * h, .03 * h);
+    }, 2.5);
+  }
+
+  // an earring: a small white dot, slightly domed
+  function earringMap() {
+    const W = 64, c = W / 2;
+    return ornamentMap(W, W, (g) => { g.fillStyle = "#fff"; g.beginPath(); g.arc(c, c, W * .42, 0, Math.PI * 2); g.fill(); }, (g) => {
+      const gr = g.createRadialGradient(c, c, 0, c, c, W * .42);
+      gr.addColorStop(0, "#fff"); gr.addColorStop(1, "#999");
+      g.fillStyle = gr; g.beginPath(); g.arc(c, c, W * .42, 0, Math.PI * 2); g.fill();
+    }, 1);
+  }
+
+  // `parts`: the face pieces drawn into the height map. Places the crown and earrings on the head bone; returns show(on).
+  function makeOrnaments(parts, headB, find) {
+    const world = (n) => find(n)?.getWorldPosition(new THREE.Vector3());
+    const L = world("lEye"), R = world("rEye");
+    if (!L || !R) return null;
+    // the skin's front: the highest z in each small cell, from every vertex of the face pieces
+    const CELL = .04, front = new Map(), v = new THREE.Vector3();
+    let top = -Infinity, cz = 0, n = 0;
+    for (const m of parts) {
+      const p = m.geometry.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        (m.isSkinnedMesh ? m.getVertexPosition(i, v) : v.fromBufferAttribute(p, i)).applyMatrix4(m.matrixWorld);
+        const k = Math.round(v.x / CELL) + "," + Math.round(v.y / CELL);
+        if (!(front.get(k) > v.z)) front.set(k, v.z);
+        top = Math.max(top, v.y); cz += v.z; n++;
+      }
+    }
+    cz /= n;
+    const skinZ = (x, y) => {
+      let z = -Infinity;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+        const f = front.get((Math.round(x / CELL) + a) + "," + (Math.round(y / CELL) + b));
+        if (f !== undefined) z = Math.max(z, f);
+      }
+      return z;
+    };
+    const cx = (L.x + R.x) / 2, eyeY = (L.y + R.y) / 2, ed = Math.abs(L.x - R.x);
+    let side = 0;  // the head's half width just above the eyes
+    for (const [k] of front) { const [i, j] = k.split(",").map(Number); if (Math.abs(j * CELL - (eyeY + ed * .6)) < CELL) side = Math.max(side, Math.abs(i * CELL - cx)); }
+
+    // crown: a cylinder round the head from the brow up past the top, pushed out wherever the skin is nearer
+    const rad = side * 1.04, foreZ = skinZ(cx, eyeY + ed * .75), axisZ = foreZ - rad * .92;
+    const y0 = eyeY + ed * .6, y1 = top + ed * .3, span = 1.25;  // span: radians either side of the front
+    const crown = ornamentMesh(220, 120, (u, t) => {
+      const a = (u - .5) * 2 * span, y = y0 + (y1 - y0) * t, out = new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+      const p = new THREE.Vector3(cx + out.x * rad, y, axisZ + out.z * rad);
+      const s = skinZ(p.x, y);
+      if (s + ed * .05 > p.z && Math.cos(a) > .3) p.z = s + ed * .05;
+      return [p, out];
+    }, crownMap(), ed * .09);
+
+    headB.attach(crown);
+
+    // earrings: a small white dot on each lobe, at the side of the jaw, facing the front
+    const lobeY = eyeY - ed * .55, size = ed * .17, studMap = earringMap();
+    let ear = 0;  // the head's half width at the lobes
+    for (const [k] of front) { const [i, j] = k.split(",").map(Number); if (Math.abs(j * CELL - lobeY) < CELL) ear = Math.max(ear, Math.abs(i * CELL - cx)); }
+    for (const s of [-1, 1]) {
+      const ex = cx + s * ear * .97, ez = skinZ(ex - s * ed * .1, lobeY);  // just in front of the skin by the ear
+      const stud = ornamentMesh(16, 16, (u, t) => {
+        const x = ex + (u - .5) * size, y = lobeY + (t - .5) * size;
+        return [new THREE.Vector3(x, y, Math.max(isFinite(ez) ? ez : cz, skinZ(x, y) + ed * .03)), new THREE.Vector3(0, 0, 1)];
+      }, studMap, ed * .04);
+      headB.attach(stud);
+    }
+    if (PARAMS.has("debug")) console.log("ornaments", JSON.stringify({ eyeY, ed, top, side, cz, foreZ, ear, lobeY }));
+    return (on) => { ORN_SHOW.value = on ? 1 : 0; };
+  }
+
   async function modelFace(head) {
     const { GLTFLoader } = await import("./vendor/jsm/loaders/GLTFLoader.js");
     const gltf = await new GLTFLoader().loadAsync("./vendor/face.glb");
@@ -550,6 +728,7 @@
       m.material = impMaterial(part[1], /^(irises|sclera|pupils|eyemoisture)/i.test(name) ? 1 : 0);
     }
     if (!skin.length) throw new Error("no skin pieces found");
+    const drawn = meshes.filter((m) => m.visible);
 
     // head size from the skin above the head bone
     const hy = world(headB).y, hx = world(headB).x, v = new THREE.Vector3(), box = new THREE.Box3();
@@ -594,6 +773,7 @@
     holder.position.copy(centre).multiplyScalar(-s);
     head.add(holder);
     head.updateMatrixWorld(true);
+    const ornaments = makeOrnaments(drawn, headB, find);
 
     // looking: neck and head share the turn, the eyes add their own on top. Each bone turns in world axes
     // (yaw = left/right, pitch = up/down) converted into its own space, measured once at rest.
@@ -607,6 +787,7 @@
 
     return {
       zFront: (box.max.z - centre.z) * s + head.position.z,  // tip of the nose
+      ornaments: (on) => ornaments?.(on),  // Ravana's crown and earrings
       debug: () => lookers.map((L) => `${L.b.name}:${(L.b.quaternion.angleTo(L.rest) * 57.3).toFixed(1)}deg`).join(" "),
       look(yaw, pitch, eyeYaw, eyePitch) {
         for (const L of lookers) {
@@ -782,7 +963,7 @@
     scene.add(group);
     // the ball: square plates and particles (the particles are in makeDots), a faint rim glow and a glowing core
     const shellU = { uColor: { value: ORANGE }, uHot: { value: ORANGE_HOT }, uAlpha: { value: 1 } };
-    const cores = [  // Jarvis's orange core and Ravana's blue one, cross-faded with the theme
+    const cores = [  // Kumbha's orange core and Ravana's blue one, cross-faded with the theme
       ["rgba(255,240,220,1)", "rgba(255,150,60,.75)", "rgba(255,110,30,.22)", "rgba(255,90,20,0)"],
       ["rgba(225,245,255,1)", "rgba(60,190,255,.75)", "rgba(30,150,255,.22)", "rgba(20,120,255,0)"],
     ].map((stops) => new THREE.Sprite(new THREE.SpriteMaterial(glow({ map: glowTexture(stops), depthTest: false }))));
@@ -827,7 +1008,7 @@
     });
     return {
       u,
-      update(dt, t, alpha, speed, tint) {  // alpha: 1 = orb, 0 = gone; speed: spin multiplier; tint: 0 Jarvis .. 1 Ravana
+      update(dt, t, alpha, speed, tint) {  // alpha: 1 = orb, 0 = gone; speed: spin multiplier; tint: 0 Kumbha .. 1 Ravana
         const breathe = 1 + Math.sin(t * 1.3) * .012, s = breathe * (1 + (1 - alpha) * .35);  // swells as it dissolves
         u.uOrbS.value = ORB_R * s;
         group.visible = alpha > .01;
@@ -968,7 +1149,7 @@
     // switching character: the face turns round once while it sinks into the sheet (red) and rises out again in
     // the other character's colours (blue). His own model, when it arrives, swaps in at the half turn, fully sunk.
     let tint = 0, tintFrom = 0, goal = 0, turn = null, sag = 1;
-    const blend = (key) => (c) => c.lerpColors(THEMES.jarvis[key], THEMES.chat[key], tint);
+    const blend = (key) => (c) => c.lerpColors(THEMES.kumbha[key], THEMES.chat[key], tint);
     const SHARED = [[RED, "face"], [HOT, "hot"], [ORANGE, "orb"], [ORANGE_HOT, "orbHot"], [BG, "bg"]].map(([c, k]) => [c, blend(k)]);
 
     function animateFace(dt, t, st, ease) {
@@ -1008,7 +1189,7 @@
       // orb <-> face: the particles leave the orb, the face pushes up through the sheet, a ripple reveals it
       const want = face && ONLINE.has(st) ? 1 : 0;
       morph = STILL ? want : morph + Math.sign(want - morph) * Math.min(Math.abs(want - morph), dt / MORPH_S);
-      const who = S.who === "jarvis" ? 0 : 1;
+      const who = S.who === "kumbha" ? 0 : 1;
       if (who !== goal) {  // character changed: turn the face round if it's showing, else just fade the colours
         tintFrom = tint; goal = who;
         turn = face && morph > .5 && !STILL ? 0 : null;
@@ -1023,7 +1204,8 @@
         if (turn >= 1) { turn = null; head.rotation.y = 0; sag = 1; IMP_U.uFacing.value = 1; }
       } else tint = STILL ? goal : tint + (goal - tint) * ease(3);
       for (const [c, set] of SHARED) set(c);
-      const theme = tint > .5 ? "chat" : "jarvis";
+      face?.ornaments?.(tint > .5);  // Ravana wears the crown and earrings (they swap in while the head faces away)
+      const theme = tint > .5 ? "chat" : "kumbha";
       if (document.documentElement.dataset.theme !== theme) document.documentElement.dataset.theme = theme;
       orb.update(dt, t, 1 - smooth(0, .55, morph), st === "starting" ? 3 : 1, tint);
       think += ((st === "thinking" ? 1 : 0) - think) * ease(3);
@@ -1090,9 +1272,9 @@
   if (renderer) startHolo().catch((e) => console.error("Hologram failed", e));
 
   // ---------- conversation ----------
-  const TOKEN = document.querySelector('meta[name="jarvis-token"]').content;  // this run's key for commands
+  const TOKEN = document.querySelector('meta[name="kumbha-token"]').content;  // this run's key for commands
   const post = (path, body = {}) =>
-    fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Jarvis-Token": TOKEN }, body: JSON.stringify(body) });
+    fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Kumbha-Token": TOKEN }, body: JSON.stringify(body) });
 
   function add(cls, text) {
     $("empty")?.remove();
@@ -1149,11 +1331,11 @@
     mouth(ev) { S.env = ev.frames; S.envDt = ev.dt * 1000; S.envStart = performance.now() + (ev.delay || 0) * 1000; },
     mic(ev) { $("mic").setAttribute("aria-pressed", String(ev.on)); },
     ready(ev) { $("model").textContent = ev.model; },
-    // Jarvis (commands, the red face) or the chat character (the same face in blue until his own model arrives)
+    // Kumbhakarna (commands, the red face) or the chat character (the same face in blue, with a crown and earrings)
     character(ev) {
       S.who = ev.who;
       card.dataset.who = ev.who;
-      $("who").textContent = ev.name;  // the window title stays "Jarvis": the app finds its card by it
+      $("who").textContent = ev.name;  // the window title stays "Kumbha": the app finds its card by it
     },
     user(ev) { endReply(); add("user", ev.text); },
     thought(ev) { addThought(ev.title, ev.text); },

@@ -1,7 +1,7 @@
 """The brains: two personas, their memory and the language models behind them.
 
-Jarvis (commands and actions) runs on a local model through Ollama when it's installed - offline and free -
-and on Gemini otherwise (JARVIS_BRAIN=auto|ollama|gemini). The chat character runs on Gemini with its own
+Kumbha (commands and actions) runs on a local model through Ollama when it's installed - offline and free -
+and on Gemini otherwise (KUMBHA_BRAIN=auto|ollama|gemini). The chat character runs on Gemini with its own
 key (CHAT_GEMINI_API_KEY). Each has its own memory file: recent messages for context, plus long-term facts
 and old chats found by RAG (local embeddings, no API).
 
@@ -30,9 +30,9 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from jarvis import ROOT
-from jarvis.knowledge import PURE as ANSWERS
-from jarvis.knowledge import fix_weekdays, parse_day
+from kumbha import ROOT
+from kumbha.knowledge import PURE as ANSWERS
+from kumbha.knowledge import fix_weekdays, parse_day
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # fastembed downloads via huggingface_hub
 load_dotenv(ROOT / ".env")
@@ -41,7 +41,7 @@ log = logging.getLogger(__name__)
 
 MEMORY_DIR = ROOT / "data" / "memory"
 MEMORY_FILE = MEMORY_DIR / "chat_history.json"  # old format, imported once into the database
-DB_FILE = MEMORY_DIR / "jarvis.db"
+DB_FILE = MEMORY_DIR / "kumbha.db"
 CHAT_DB_FILE = MEMORY_DIR / "chat.db"  # the chat character's own history and facts
 MEMORY_TURNS = 40  # recent messages sent with every request
 FACTS_IN_PROMPT = 40  # newest long-term facts always sent
@@ -52,14 +52,14 @@ MAX_TOKENS = 8192  # includes thinking tokens; the persona keeps spoken answers 
 MAX_TOOL_ROUNDS = 5  # computer actions in a row for one request ("open Spotify and turn it up")
 GEMINI_MODEL = "gemini-2.5-flash"
 # Free-tier quota is per model, so each brain has a chain to fall back on (GEMINI_MODELS / CHAT_GEMINI_MODELS in .env)
-JARVIS_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
+KUMBHA_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
 CHAT_GEMINI_MODELS = "gemini-3.1-flash-lite,gemini-2.5-flash-lite,gemini-flash-lite-latest,gemini-2.5-flash"
 QUOTA_REST_S = 3600  # a model that ran out of quota is skipped this long
 OLLAMA_MODEL = "qwen3:4b-instruct"  # local model for commands: ~4 GB on the GPU, under a second per command
 OLLAMA_URL = "http://127.0.0.1:11434"
 OLLAMA_EXE = ROOT / "engines" / "ollama" / "ollama.exe"  # the standalone command-line build (no desktop app)
 OLLAMA_LOG = ROOT / "logs" / "ollama.log"
-OLLAMA_START_S = 60  # how long to wait for a server Jarvis started himself (a cold start can take ~25 s)
+OLLAMA_START_S = 60  # how long to wait for a server Kumbha started himself (a cold start can take ~25 s)
 FIRST_ROUND_CALLS = 5  # most actions a local model may start in one answer ("open Spotify, volume 30, next song" is 3)
 LATER_ROUND_CALLS = 2  # after the first actions, a local model may add at most this many new ones per round
 LOCAL_HISTORY = 6  # recent messages a local model sees, as a note in its instructions
@@ -122,9 +122,9 @@ _FOLLOW_UP = re.compile(r"^\s*((explain (it|that|this)|tell me more|more simply|
 _ASKING = re.compile(r"^(what('s| is| are)|tell me)\s+(the\s+)?", re.I)
 _AGAIN = re.compile(r"^\s*(do (it|that|this) again|again|once more|one more time|repeat (it|that)|same again|"
                     r"a (bit|little|lot) (more|less|higher|lower)|more|less|lower|higher|go back|undo( that)?)"
-                    r"[\s,.!?]*(please|master|jarvis)?[\s,.!?]*$", re.I)  # "louder", "dimmer" say what they mean
+                    r"[\s,.!?]*(please|master|kumbh\w*)?[\s,.!?]*$", re.I)  # "louder", "dimmer" say what they mean
 _REPEAT = re.compile(r"^\s*(do (it|that|this) again|again|once more|one more time|repeat (it|that)|same again)"
-                     r"[\s,.!?]*(please|master|jarvis)?[\s,.!?]*$", re.I)
+                     r"[\s,.!?]*(please|master|kumbh\w*)?[\s,.!?]*$", re.I)
 _DISTRESS = re.compile(r"\b(too hard to live|don'?t want to (live|be alive|exist)|want to die|wish i (was|were) dead|"
                        r"kill myself|end (my life|it all)|suicid\w*|no reason to live|hurt myself|self[- ]harm|"
                        r"give up on (life|everything)|can'?t go on|better off dead)\b", re.I)
@@ -133,7 +133,7 @@ _POWER = re.compile(r"\b(shut\s?down|switch off|turn off) (the |my )?(pc|compute
 _CALL = re.compile(r"^\s*(please\s+)?(call|phone|ring|dial)\s+(?!it\b|me\b)\w", re.I)
 _VOLUME = re.compile(r"\b(louder|quieter|softer|volume|turn (it|the sound|the music) (up|down)|mute|unmute)\b", re.I)
 _BRIGHT = re.compile(r"\b(brighter|dimmer|brightness|dim the screen)\b", re.I)
-_FILLER = re.compile(r"^(hey |ok |okay )?(jarvis[, ]+)?(can you |could you |please |tell me |do you know )*|\b(please|jarvis)\b", re.I)
+_FILLER = re.compile(r"^(hey |ok |okay )?(kumbh\w*[, ]+)?(can you |could you |please |tell me |do you know )*|\b(please|kumbh\w*)\b", re.I)
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿️‍]")
 
 
@@ -220,7 +220,7 @@ def cap_words(text: str, limit: int = MAX_SPOKEN_WORDS) -> str:
     body = cut[:end + 1] if end > len(cut) // 3 else cut + "."
     return body + "".join(f" [remember: {n}]" for n in notes)
 CHAT_NAME = "Ravana"  # the chat character's default name (CHAT_NAME in .env)
-PERSONA = """You are Jarvis, the voice-controlled command assistant of this Windows PC. Your job is to carry out actions and commands, not to chat. Everything you write is spoken aloud.
+PERSONA = """You are Kumbhakarna (Kumbha for short), the voice-controlled command assistant of this Windows PC. Your job is to carry out actions and commands, not to chat. Everything you write is spoken aloud.
 
 What you do:
 - Carry out what the person asks with your tools: apps, websites and searches, volume, brightness, music controls, windows, screenshots, locking, timers and reminders, phone calls through their mobile, saving contacts, system status, and shutdown, restart or sign-out. Several steps in one request are fine.
@@ -246,7 +246,7 @@ Safety:
 
 Because this is spoken: no markdown, bold, lists, emojis, code blocks, URLs or headings. Say numbers, times and symbols the way a person says them aloud."""
 
-SOLO_PERSONA = """You are Jarvis, the voice assistant of this Windows PC. You do everything yourself: carry out commands, answer questions, clear up doubts, look things up on the internet, and talk with the person. Everything you write is spoken aloud.
+SOLO_PERSONA = """You are Kumbhakarna (Kumbha for short), the voice assistant of this Windows PC. You do everything yourself: carry out commands, answer questions, clear up doubts, look things up on the internet, and talk with the person. Everything you write is spoken aloud.
 
 Commands:
 - Carry out what the person asks with your tools: apps, websites, searches shown on screen, volume, brightness, music controls, windows, screenshots, locking, timers and reminders, phone calls, contacts, system status, and shutdown, restart or sign-out. Several steps in one request are fine.
@@ -284,7 +284,7 @@ What you do:
 - Clear up doubts and answer questions simply and honestly; explain things in plain words; think a problem through with the person when they want that.
 - Answer first, then add one detail only if it really helps. If something is unclear, ask one short question.
 - No lectures, no lists of options unless asked, no flattery and no filler like "great question". Say when you're not sure.
-- You don't control the computer. For apps, websites, volume, timers, calls, shutdown and the like, say in one short sentence that Jarvis does that: they can say "hey Jarvis".
+- You don't control the computer. For apps, websites, volume, timers, calls, shutdown and the like, say in one short sentence that Kumbhakarna does that: they can say "hey Kumbha".
 
 Memory:
 - Below you may get "Things you remember" from earlier conversations. Use them naturally, the way a friend remembers.
@@ -301,9 +301,9 @@ def chat_name() -> str:
 def system_prompt(persona: str, remembered: str = "") -> str:
     """Persona plus the current time, rebuilt every turn so an always-on assistant never has a stale clock."""
     now = datetime.now()
-    title = os.getenv("JARVIS_TITLE", "Master").strip() or "Master"
+    title = os.getenv("KUMBHA_TITLE", "Master").strip() or "Master"
     name = os.getenv("USER_NAME", "").strip()
-    if "{title}" in persona:  # Jarvis: the name is known, but the title is what she says
+    if "{title}" in persona:  # Kumbha: the name is known, but the title is what she says
         who = f"\nThe person you're talking with is {name}; always call them {title}, never by name." if name else ""
     else:
         who = f"\nThe person you're talking with is {name}." if name else ""
@@ -360,7 +360,7 @@ def ollama_exe() -> str | None:
 
 def start_ollama(url: str) -> bool:
     """Start `ollama serve` in the background (no window) and wait until it answers. It keeps running after
-    Jarvis closes, so the next start is instant; the model itself unloads after OLLAMA_KEEP of no use."""
+    Kumbha closes, so the next start is instant; the model itself unloads after OLLAMA_KEEP of no use."""
     exe = ollama_exe()
     if not exe:
         log.info("Ollama isn't installed (expected %s)", OLLAMA_EXE)
@@ -406,14 +406,14 @@ def thought_title(text: str) -> str:
 
 
 class Memory:
-    """Everything Jarvis remembers, in one SQLite file.
+    """Everything Kumbha remembers, in one SQLite file.
 
     messages: the conversation (the last MEMORY_TURNS go to the model every turn).
     memories: long-term facts the model asked to keep, plus one snippet per old exchange; both have an
     embedding so related ones can be found later (RAG). The embedder runs on the CPU, no API.
     """
 
-    def __init__(self, path: Path = DB_FILE, keep: int = MEMORY_TURNS, who: str = "Jarvis") -> None:
+    def __init__(self, path: Path = DB_FILE, keep: int = MEMORY_TURNS, who: str = "Kumbha") -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.keep, self.who, self.path = keep, who, path
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -438,7 +438,7 @@ class Memory:
         MEMORY_FILE.rename(MEMORY_FILE.with_suffix(".imported.json"))
         log.info("Imported %d messages from %s", len(old), MEMORY_FILE.name)
 
-    _shared_embedder = None  # one embedding model for every Memory (Jarvis's and the chat character's)
+    _shared_embedder = None  # one embedding model for every Memory (Kumbha's and the chat character's)
     _embed_lock = threading.Lock()
 
     def _embed(self, texts: list[str]) -> np.ndarray:
@@ -466,7 +466,7 @@ class Memory:
 
     def context(self, query: str, chats: bool = True) -> str:
         """Newest facts, plus old exchanges similar to the question (skipping ones already in the recent window).
-        chats=False gives the facts only (Jarvis: old replies in another style would be copied)."""
+        chats=False gives the facts only (Kumbha: old replies in another style would be copied)."""
         facts = [t for (t,) in self.db.execute(
             "SELECT text FROM memories WHERE kind='fact' ORDER BY id DESC LIMIT ?", (FACTS_IN_PROMPT,))][::-1]
         if not chats:
@@ -492,7 +492,7 @@ class Brain:
     result dict is sent back so the model can continue (up to MAX_TOOL_ROUNDS times)."""
 
     label = "?"
-    recall_chats = True  # old conversations found by meaning go into the prompt (off for Jarvis)
+    recall_chats = True  # old conversations found by meaning go into the prompt (off for Kumbha)
 
     def __init__(self, memory: Memory, persona: str = PERSONA, temperature: float = 0.4) -> None:
         self.memory, self.persona, self.temperature = memory, persona, temperature
@@ -605,8 +605,9 @@ class OllamaBrain(Brain):
         self.solo = False  # the only brain (LOCAL_ONLY): tool hints, and answers cleaned up for speech
         self.last_calls: list[tuple[str, dict]] = []  # the computer actions of the last request
         self.label = f"{model} (local)"
-        # reasoning models (and jarvis-qwen, the fine-tuned qwen3): answer straight away
-        self.no_think = model.split(":")[0] in {"qwen3", "deepseek-r1", "gpt-oss", "jarvis-qwen"}
+        # reasoning models (and the fine-tuned qwen3, named "<something>-qwen"): answer straight away
+        base = model.split(":")[0]
+        self.no_think = base in {"qwen3", "deepseek-r1", "gpt-oss"} or base.endswith("-qwen")
         log.info("Brain of %s: %s via Ollama", memory.who, model)
         threading.Thread(target=self._warm, daemon=True).start()
 
@@ -740,10 +741,10 @@ def local_brain(memory: Memory) -> Brain:
     return brain
 
 
-def jarvis_brain(memory: Memory) -> Brain:
-    """Jarvis: a local model when JARVIS_BRAIN=auto finds Ollama with the model pulled (or =ollama), else Gemini.
+def kumbha_brain(memory: Memory) -> Brain:
+    """Kumbha: a local model when KUMBHA_BRAIN=auto finds Ollama with the model pulled (or =ollama), else Gemini.
     With LOCAL_ONLY there is no Gemini fallback: the local model does everything."""
-    want = os.getenv("JARVIS_BRAIN", "auto").strip().lower()
+    want = os.getenv("KUMBHA_BRAIN", "auto").strip().lower()
     url, model = os.getenv("OLLAMA_URL", OLLAMA_URL).strip() or OLLAMA_URL, os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).strip() or OLLAMA_MODEL
     if LOCAL_ONLY:
         if not ollama_ready(url, model):
@@ -754,9 +755,9 @@ def jarvis_brain(memory: Memory) -> Brain:
         brain.recall_chats = False  # commands: saved facts only; old chat replies get copied by a small model
         return brain
     if want == "auto":
-        log.info("Jarvis runs on Gemini (install Ollama and pull %s to go offline)", model)
+        log.info("Kumbha runs on Gemini (install Ollama and pull %s to go offline)", model)
     try:
-        chain = model_chain(os.getenv("GEMINI_MODELS") or JARVIS_GEMINI_MODELS)
+        chain = model_chain(os.getenv("GEMINI_MODELS") or KUMBHA_GEMINI_MODELS)
         pinned = model_chain(os.getenv("GEMINI_MODEL", ""))  # an older single-model setting goes first
         brain = GeminiBrain(memory, PERSONA, 0.4, "GEMINI_API_KEY", models=list(dict.fromkeys(pinned + chain)))
         brain.recall_chats = False
