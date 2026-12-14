@@ -1,4 +1,4 @@
-"""Live mic meter: run `uv run python -m jarvis.mic_check`, stay quiet, then talk."""
+"""Live mic meter: run `uv run python -m kumbha.mic_check`, stay quiet, then talk."""
 
 import logging
 import sys
@@ -7,7 +7,7 @@ import time
 import numpy as np
 import sounddevice as sd
 
-from jarvis.log import setup_logging
+from kumbha.log import setup_logging
 
 log = logging.getLogger(__name__)
 

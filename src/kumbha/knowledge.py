@@ -40,11 +40,11 @@ def fresh_note() -> str:
 def absolute_years(text: str) -> str:
     """'diwali next year' -> 'diwali 2027': search engines read "next year" as this year's page."""
     return _YEAR_WORDS.sub(lambda m: str(datetime.now().year + _YEAR_SHIFT[m.group(1).lower()]), text)
-UA = {"User-Agent": "jarvis-voice-assistant/0.1"}
+UA = {"User-Agent": "kumbha-voice-assistant/0.1"}
 SEARCH_BACKENDS = ("yahoo", "auto")  # Yahoo answers most reliably from here; then whatever ddgs has working
 SEARCH_RESULTS, SNIPPET_CHARS = 5, 320
 STOPWORDS = {"who", "what", "what's", "whats", "when", "where", "which", "is", "are", "was", "were", "the", "a", "an",
-             "of", "in", "on", "did", "does", "do", "tell", "me", "please", "can", "you", "could", "about", "for", "jarvis"}
+             "of", "in", "on", "did", "does", "do", "tell", "me", "please", "can", "you", "could", "about", "for", "kumbha", "kumbhakarna"}
 NEWS_COUNT = 6
 NEWS_REGION = os.getenv("NEWS_REGION", "IN").strip().upper() or "IN"
 HOME_CITY = os.getenv("HOME_CITY", "").strip()  # used when the person asks for the weather without a place

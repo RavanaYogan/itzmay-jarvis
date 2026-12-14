@@ -1,6 +1,6 @@
 """Turn long read-aloud recordings into training clips.
 
-Run:  uv run python -m jarvis.prep_recordings      (data/voice/raw -> data/voice/en_long)
+Run:  uv run python -m kumbha.prep_recordings      (data/voice/raw -> data/voice/en_long)
 Name each file by what it contains: A.mp3 (a section), A1.mp3 (one paragraph), or anything
 else for the whole English script. Clips are cut at sentence pauses and labelled with the
 script text, so misread or repeated sentences are dropped instead of mislabelled.
@@ -19,9 +19,9 @@ import numpy as np
 import soundfile as sf
 from faster_whisper import WhisperModel
 
-from jarvis import ROOT
-from jarvis.log import setup_logging
-from jarvis.record_voice import SPEAKER
+from kumbha import ROOT
+from kumbha.log import setup_logging
+from kumbha.record_voice import SPEAKER
 
 log = logging.getLogger(__name__)
 

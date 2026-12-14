@@ -1,6 +1,6 @@
 """Record voice-clone training clips, one sentence at a time.
 
-Run:  uv run python -m jarvis.record_voice en
+Run:  uv run python -m kumbha.record_voice en
 Saves data/voice/<lang>/wavs/*.wav and data/voice/<lang>/train.list
 (GPT-SoVITS format: wav_path|speaker|LANG|text). Safe to stop and resume.
 """
@@ -15,8 +15,8 @@ import numpy as np
 import sounddevice as sd
 import soundfile as sf
 
-from jarvis import ROOT
-from jarvis.log import setup_logging
+from kumbha import ROOT
+from kumbha.log import setup_logging
 
 log = logging.getLogger(__name__)
 
