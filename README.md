@@ -33,7 +33,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 **Two characters**
 - ✅ **Kumbhakarna, "Kumbha" for short (commander):** the red hologram face; works the PC.
 - ✅ **Ravana (chat):** brief, calm, human-like replies in a man's voice; clears up doubts, explains things and remembers
-  what you tell him in his own memory. He doesn't touch the PC. He shows as the blue hologram face with a white crown and small white earrings.
+  what you tell him in his own memory. He doesn't touch the PC. He shows as the blue hologram face with his own wavy hair, thick brows, a moustache, a short boxed beard and small white stud earrings.
 - ✅ **Switching** by voice or typing: "switch to Ravana", "to Ravana", "Ravana", "conversation mode", "chat mode" → Ravana;
   "hey Kumbha", "wake up, Kumbhakarna", "switch back" → Kumbha; "switch" swaps. "Hey Kumbha, open Notepad" switches and does it in one go.
 - ✅ **Follow-ups.** After an answer Kumbha keeps listening for a few seconds, so you can give the next command.
@@ -76,7 +76,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   When Kumbha comes online the particles turn red and fly into the face.
 - ✅ **Hologram, online.** The particles fly out and a face presses up through a red sheet, drawn as contour lines and a grid.
 - ✅ **Two faces.** Switching turns the head round once: Kumbhakarna's red face sinks into the sheet and Ravana's blue
-  face rises out of it, wearing a white crown and small white earrings.
+  face rises out of it, with his hair, beard and small white earrings.
 - ✅ **Lip sync.** The lips move with the voice and glow while speaking. The irises glow and follow your mouse, the head turns with them, and the eyes blink.
 - ✅ **A behaviour for every state:**
 
@@ -96,7 +96,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 
 ## Coming next
 
-- **Ravana's own 3D face**, once his character model is ready (until then he wears a crown and earrings on Kumbha's face, in blue).
+- **Ravana's own 3D face model**. For now his hair, brows, moustache and beard are drawn onto Kumbha's face, in blue.
 - Optional voice check (only answer the owner's voice), so the wake word only answers you.
 - Tamil and Tanglish replies, and the finished cloned voice.
 - Start with Windows (tray icon).
