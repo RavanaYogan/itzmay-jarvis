@@ -131,25 +131,46 @@ def open_url(url: str) -> None:
         webbrowser.open(url)
 
 
-def show_new_window(before: set[int], hint: str = "", wait_s: float = 6.0) -> bool:
-    """Wait for a window that wasn't there before the launch and bring it in front of the card.
+OPEN_WAIT_S = 15.0  # how long an app gets to show its window before Kumbha says it didn't open (cold starts are slow)
+SPLASH_S = 2.5  # a new window that doesn't carry the app's name counts after this long (splash screens, odd titles)
 
-    New apps open behind the full-screen card otherwise. Prefers a window whose title or program
-    mentions `hint`; a short grace period lets splash screens give way to the real window."""
-    end, words = time.monotonic() + wait_s, [w for w in re.split(r"\W+", hint.lower()) if len(w) > 2]
+
+def show_new_window(before: set[int], hint: str = "", wait_s: float | None = None) -> tuple[int, str, str] | None:
+    """Wait for the app's window to appear, bring it to the front and return it; None if none showed up.
+
+    This is the check behind "Done": an app counts as open only when a window for it is really there.
+    - a new window whose title or program mentions `hint` counts at once;
+    - any other new window counts after SPLASH_S (splash screens, titles without the app's name), except File
+      Explorer's, which is what a failed launch opens ("Windows can't find...");
+    - a single-instance app that was already running shows the window it had: that counts too."""
+    words = [w for w in re.split(r"\W+", hint.lower()) if len(w) > 2]
+    named = lambda w: any(x in w[1].lower() or x in w[2] for x in words)
+    wait_s = OPEN_WAIT_S if wait_s is None else wait_s
+    start = time.monotonic()
+    end, first_new = start + wait_s, None
+    pick = None
     while time.monotonic() < end:
-        new = [w for w in windows() if w[0] not in before]
-        if new:
-            time.sleep(0.4)
-            new = [w for w in windows() if w[0] not in before] or new
-            pick = next((w for w in new if any(x in w[1].lower() or x in w[2] for x in words)), new[0])
+        wins = windows()
+        new = [w for w in wins if w[0] not in before and (w[2] != "explorer" or "explorer" in hint.lower())]
+        pick = next((w for w in new if named(w)), None)
+        if not pick and new:
+            first_new = first_new or time.monotonic()
+            if time.monotonic() - first_new > SPLASH_S:
+                pick = new[0]
+        if not pick and time.monotonic() - start > 2 and words and wins and wins[0][0] in before and named(wins[0]):
+            pick = wins[0]  # it was running already and came to the front
+        if pick:
+            time.sleep(0.4)  # a splash screen may hand over to the real window
+            later = [w for w in windows() if w[0] not in before and named(w)]
+            pick = later[0] if later else pick
             bring_front(pick[0])
             if pick[2] not in BROWSERS:
                 keep_front(pick[0])
-            log.debug("Brought to front: %s (%s)", pick[1], pick[2])
-            return True
+            log.debug("Opened and in front after %.1fs: %s (%s)", time.monotonic() - start, pick[1], pick[2])
+            return pick
         time.sleep(0.25)
-    return False
+    log.warning("No window for %r after %.0f s", hint, wait_s)
+    return None
 
 
 def windows(include_card: bool = False) -> list[tuple[int, str, str]]:
@@ -300,6 +321,12 @@ def short(title: str) -> str:
     return title if len(title) <= 40 else title[:37] + "..."
 
 
+def not_opened(name: str) -> dict:
+    """An app was started but no window appeared: say so, never "done"."""
+    return failed(f"{name} didn't open: no window appeared after {OPEN_WAIT_S:.0f} seconds. Say it didn't open; "
+                  f"don't say it's open.", summary=f"{name} didn't open")
+
+
 def done(summary: str, **extra) -> dict:
     return {"ok": True, "summary": summary, **extra}
 
@@ -437,7 +464,8 @@ class Tools:
         before = {w[0] for w in windows()}
         if key in SPECIAL_APPS:
             os.startfile(SPECIAL_APPS[key])
-            show_new_window(before, name)
+            if not show_new_window(before, name):
+                return not_opened(name)
             return done(f"Opened {name}")
         self.apps_ready.wait(30)
         hit = match_app(key, self.apps)
@@ -455,11 +483,13 @@ class Tools:
             keep_front(running[0])
             return done(f"Opened {title}")
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
-        if not show_new_window(before, title):  # already running: bring the window it has
-            w = find_window(title)
-            if w:
-                bring_front(w[0])
-        return done(f"Opened {title}")
+        if show_new_window(before, title):
+            return done(f"Opened {title}")
+        w = app_window(title)  # it may have opened a window that doesn't say so straight away
+        if w:
+            bring_front(w[0])
+            return done(f"Opened {title}")
+        return not_opened(title)
 
     def open_website(self, url: str) -> dict:
         url = url.strip()
