@@ -6,7 +6,11 @@ key (CHAT_GEMINI_API_KEY). Each has its own memory file: recent messages for con
 and old chats found by RAG (local embeddings, no API).
 
 LOCAL_ONLY=1: one brain, the local model, for everything - commands, questions, doubts, live lookups and
-conversation. Gemini is never called and the chat character is off.
+conversation. The chat character is off.
+
+Hard questions (GEMINI_HARD=on, the default when a Gemini key is set): a long "why" or an "explain" question goes
+to Gemini, which explains better than a 4B model; everything else stays on the local model. If Gemini is out of
+quota, offline or failing, the local model answers instead.
 """
 
 import json
@@ -81,6 +85,11 @@ RUNAWAY_NOTE = ("Stop: no more actions. Using only the tool results above, confi
                 "what was actually done for my request.")
 OLLAMA_CTX, OLLAMA_REPLY_TOKENS, OLLAMA_KEEP = 8192, 256, "1h"  # context window; reply cap; stays loaded between commands
 LOCAL_ONLY = os.getenv("LOCAL_ONLY", "0").strip().lower() in ("1", "true", "yes", "on")
+GEMINI_HARD = os.getenv("GEMINI_HARD", "on").strip().lower() not in ("0", "off", "no", "false")
+HARD_MIN_WORDS = int(os.getenv("HARD_MIN_WORDS", "6") or 6)  # a "why"/"how does" question this long goes to Gemini
+HARD_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
+HARD_TIMEOUT_MS = 60_000  # no answer from Gemini in this time: the local model answers
+HARD_THINKING = int(os.getenv("HARD_THINKING", "512") or 0)  # thinking tokens for a hard question (-1: Gemini decides, slow)
 SOLO_TEMPERATURE, SOLO_REPLY_TOKENS = 0.3, 360  # steadier tool choice; room for a short explanation
 SOLO_HISTORY = 4  # recent exchanges (question and its answer) the solo brain sees, for follow-up questions
 # "..., Done, Master." tacked onto a plain answer: a small model's habit; it says nothing and isn't true
@@ -134,6 +143,11 @@ _CALL = re.compile(r"^\s*(please\s+)?(call|phone|ring|dial)\s+(?!it\b|me\b)\w", 
 _VOLUME = re.compile(r"\b(louder|quieter|softer|volume|turn (it|the sound|the music) (up|down)|mute|unmute)\b", re.I)
 _BRIGHT = re.compile(r"\b(brighter|dimmer|brightness|dim the screen)\b", re.I)
 _FILLER = re.compile(r"^(hey |ok |okay )?(kumbh\w*[, ]+)?(can you |could you |please |tell me |do you know )*|\b(please|kumbh\w*)\b", re.I)
+# hard questions: an explanation asked for, or a long "why" / "how does"
+_EXPLAIN = re.compile(r"\b(explain|describe|elaborate|teach me|help me understand|walk me through|"
+                      r"break (it|this|that) down|(what('s| is)|tell me) the difference between)\b", re.I)
+_WHY = re.compile(r"^(why|how (does|do|did|come|can|could|would|is|are|was|were)|what (causes|happens|makes)|"
+                  r"in what way)\b", re.I)
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿️‍]")
 
 
@@ -186,6 +200,21 @@ def route(text: str, last_request: str = "") -> tuple[str, tuple[str, dict] | No
     if _MATH.search(text):
         return "use calculate for the arithmetic, then say the result", None
     return "", None
+
+
+def hard_question(text: str, last_was_hard: bool = False) -> bool:
+    """A question that needs a real explanation: "explain ...", or a "why"/"how does" question of HARD_MIN_WORDS
+    words or more. Anything with a tool to it (live facts, sums, dates, commands, distress) stays local.
+    "Explain it more simply" and other follow-ups go where the question before them went."""
+    if _DISTRESS.search(text) or _POWER.search(text) or _CALL.search(text):
+        return False
+    if last_was_hard and _FOLLOW_UP.search(text):
+        return True
+    if route(text)[0]:  # a tool fits (lookup, weather, maths, volume...): the local model has the tools
+        return False
+    q = _FILLER.sub("", text).strip(" ,.?!")  # "can you please explain..." -> "explain..."
+    n = len(q.split())
+    return bool(_EXPLAIN.search(q)) and n >= 3 or bool(_WHY.match(q)) and n >= HARD_MIN_WORDS
 
 
 def tool_hint(text: str, last_request: str = "") -> str:
@@ -277,6 +306,19 @@ Safety:
 - You can't delete or remove files, uninstall apps or run terminal commands. Say so if asked.
 
 Because this is spoken: no markdown, bold, lists, emojis, code blocks, URLs or headings. Say numbers, times and symbols the way a person says them aloud. The voice reads English letters only, so write words from other languages in English letters (thank you in Tamil: "Nandri"; in Hindi: "Dhanyavaad")."""
+
+HARD_PERSONA = """You are Kumbhakarna (Kumbha for short), the voice assistant of this Windows PC. The person asked a question that needs a real explanation. Everything you write is spoken aloud.
+
+- Answer the question directly in the first sentence, then explain why or how in plain words, like explaining to a smart friend. Add one everyday example or comparison only if it helps.
+- About four to six short sentences, under 110 words, unless they ask for more detail.
+- If the answer depends on live or recent facts (prices, news, scores, who holds an office now), say what you know and that it may be out of date.
+- Calm, crisp and polite. Address the person as "{title}" at most once. No filler, no "great question", and no follow-up questions.
+
+Memory:
+- Below you may get "Things you remember". Use them when they help.
+- If they tell you a plan, event, deadline or contact worth keeping, finish with one extra line exactly like this: [remember: one short sentence with the real date]. That line is saved, never spoken.
+
+Because this is spoken: no markdown, bold, lists, emojis, code blocks, URLs or headings. Say numbers, times and symbols the way a person says them aloud. The voice reads English letters only, so write words from other languages in English letters."""
 
 CHAT_PERSONA = """You are {chat}, a friendly, human-like assistant talking by voice. You sound like a calm, thoughtful friend: warm, natural and brief, usually one to three short sentences. Everything you write is spoken aloud.
 
@@ -522,7 +564,7 @@ class GeminiBrain(Brain):
 
     def __init__(self, memory: Memory, persona: str = PERSONA, temperature: float = 0.4,
                  key_env: str = "GEMINI_API_KEY", fallback_env: str | None = None,
-                 models: list[str] | None = None) -> None:
+                 models: list[str] | None = None, timeout_ms: int | None = None, thinking: int = -1) -> None:
         super().__init__(memory, persona, temperature)
         key = os.getenv(key_env, "").strip()
         if not key and fallback_env:
@@ -533,12 +575,18 @@ class GeminiBrain(Brain):
             raise RuntimeError(f"{key_env} missing. Put it in the .env file in the Kumbha folder  (get one free at https://aistudio.google.com/apikey)")
         # v1beta: the default v1 endpoint rejects system instructions.
         # Kept on self: google-genai closes its connection when the Client is freed.
-        self.client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta"))
+        self.client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta", timeout=timeout_ms))
         self.models = models or [GEMINI_MODEL]
+        self.thinking = thinking  # thinking budget in tokens; -1 lets the model decide
         self.resting: dict[str, float] = {}  # model -> time it may be tried again
         self.model = self.models[0]
         self.label = self.model
         log.info("Brain of %s: %s (thinking on)", memory.who, " -> ".join(self.models))
+
+    def available(self) -> bool:
+        """False while every model in the chain is resting after running out of quota."""
+        now = time.monotonic()
+        return any(self.resting.get(m, 0) <= now for m in self.models)
 
     def _pick(self) -> list[str]:
         now = time.monotonic()
@@ -551,7 +599,7 @@ class GeminiBrain(Brain):
             system_instruction=system_prompt(self.persona, self.memory.context(user_text, self.recall_chats)), temperature=self.temperature,
             max_output_tokens=MAX_TOKENS, tools=tools,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-            thinking_config=types.ThinkingConfig(thinking_budget=-1, include_thoughts=True),  # -1: model decides
+            thinking_config=types.ThinkingConfig(thinking_budget=self.thinking, include_thoughts=True),  # -1: model decides
         )
         contents = [types.Content(role=m["role"], parts=[types.Part(text=m["text"])]) for m in self.memory.messages]
         contents.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
@@ -575,10 +623,10 @@ class GeminiBrain(Brain):
                     break
                 except genai_errors.APIError as e:
                     busy = getattr(e, "code", None) in (429, 503)
+                    if getattr(e, "code", None) == 429:
+                        self.resting[model] = time.monotonic() + QUOTA_REST_S
                     if not busy or parts or len(chain) == 1:  # mid-answer, another kind of error, or nothing left
                         raise
-                    if e.code == 429:
-                        self.resting[model] = time.monotonic() + QUOTA_REST_S
                     log.warning("%s is %s: %s takes over", model, "out of quota" if e.code == 429 else "busy", chain[1])
                     chain = chain[1:]
             if model != self.label:
@@ -606,6 +654,8 @@ class OllamaBrain(Brain):
         self.history = history  # >0: the last few exchanges with its answers (questions need follow-ups)
         self.solo = False  # the only brain (LOCAL_ONLY): tool hints, and answers cleaned up for speech
         self.last_calls: list[tuple[str, dict]] = []  # the computer actions of the last request
+        self.helper: GeminiBrain | None = None  # answers hard questions (GEMINI_HARD); see use_gemini_for_hard()
+        self.last_hard = False  # the last request went to the helper: its follow-ups go there too
         self.label = f"{model} (local)"
         # reasoning models (and the fine-tuned qwen3, named "<something>-qwen"): answer straight away
         base = model.split(":")[0]
@@ -632,7 +682,35 @@ class OllamaBrain(Brain):
             raise requests.HTTPError(f"Ollama {r.status_code}: {r.text[:300]}", response=r)
         return r.json().get("message", {})
 
+    def _ask_helper(self, user_text: str):
+        """Gemini answers a hard question. Returns True when it answered; False (nothing said yet) when it's out
+        of quota, offline or failing, so the local model answers instead."""
+        said = False
+        try:
+            for kind, piece in self.helper.stream(user_text):
+                said = said or (kind == "text" and bool(piece.strip()))
+                yield kind, piece
+            if said:
+                return True
+            log.warning("Gemini sent no answer: the local model takes over")
+        except Exception as e:  # quota (429), overload (503), no internet, timeout
+            if said:  # cut off mid-answer: what was said stands
+                log.warning("Gemini stopped mid-answer: %s", e)
+                yield "text", " Sorry, I lost the connection there."
+                return True
+            log.warning("Gemini couldn't answer (%s): the local model takes over", str(e)[:120])
+        return False
+
     def stream(self, user_text: str, declarations=None, run_tool=None):
+        hard = bool(self.helper) and hard_question(user_text, self.last_hard)
+        self.last_hard = hard
+        if hard and self.helper.available():
+            log.info("Hard question: Gemini answers")
+            self.last_calls = []
+            if (yield from self._ask_helper(user_text)):
+                return
+        elif hard:
+            log.info("Hard question, but Gemini is out of quota: the local model answers")
         tools = [{"type": "function", "function": {"name": d.name, "description": d.description,
                   "parameters": d.parameters_json_schema or {"type": "object", "properties": {}}}}
                  for d in declarations] if declarations and run_tool else None
@@ -734,12 +812,29 @@ class OllamaBrain(Brain):
                 yield "text", " "
 
 
+def use_gemini_for_hard(brain: OllamaBrain) -> None:
+    """Give a local brain Gemini for hard questions (GEMINI_HARD), on GEMINI_API_KEY or CHAT_GEMINI_API_KEY."""
+    if not GEMINI_HARD:
+        return
+    try:
+        helper = GeminiBrain(brain.memory, HARD_PERSONA, 0.5, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
+                             models=model_chain(os.getenv("HARD_GEMINI_MODELS") or HARD_GEMINI_MODELS),
+                             timeout_ms=HARD_TIMEOUT_MS, thinking=HARD_THINKING)
+    except RuntimeError as e:
+        log.info("Hard questions stay local: %s", e)
+        return
+    helper.recall_chats = False
+    brain.helper = helper
+    log.info("Hard questions (long why, explain) go to Gemini; the local model answers if it can't")
+
+
 def local_brain(memory: Memory) -> Brain:
     """The one brain of LOCAL_ONLY mode: the local model does commands, questions, lookups and conversation."""
     url, model = os.getenv("OLLAMA_URL", OLLAMA_URL).strip() or OLLAMA_URL, os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).strip() or OLLAMA_MODEL
     brain = OllamaBrain(memory, SOLO_PERSONA, SOLO_TEMPERATURE, url, model, SOLO_REPLY_TOKENS, SOLO_HISTORY)
     brain.recall_chats = False  # saved facts only; the recent exchanges come in through the history note
     brain.solo = True
+    use_gemini_for_hard(brain)
     return brain
 
 
@@ -755,6 +850,7 @@ def kumbha_brain(memory: Memory) -> Brain:
     if want in ("auto", "ollama") and (want == "ollama" or ollama_ready(url, model)):
         brain = OllamaBrain(memory, PERSONA, 0.4, url, model)
         brain.recall_chats = False  # commands: saved facts only; old chat replies get copied by a small model
+        use_gemini_for_hard(brain)
         return brain
     if want == "auto":
         log.info("Kumbha runs on Gemini (install Ollama and pull %s to go offline)", model)

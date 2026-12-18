@@ -314,8 +314,8 @@ class Engine:
         self.hub.emit(type="mic", on=False)
         self.state("starting", "Waking up the brain")
         self.brains["kumbha"] = brain = B.kumbha_brain(B.Memory())
-        if B.LOCAL_ONLY:  # one local brain for everything: no Gemini, no chat character
-            log.info("LOCAL_ONLY: %s answers everything; %s and Gemini are off", brain.label, B.chat_name())
+        if B.LOCAL_ONLY:  # one local brain for everything (Gemini only for hard questions), no chat character
+            log.info("LOCAL_ONLY: %s answers everything; %s is off", brain.label, B.chat_name())
         else:
             try:  # the chat character: its own Gemini key and its own memory file
                 self.brains["chat"] = B.chat_brain(B.Memory(B.CHAT_DB_FILE, who=B.chat_name()))

@@ -27,6 +27,9 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ **Command assistant.** A local model (Qwen3 4B Instruct through Ollama, offline) or Gemini decides what to do and calls
   the right actions. Kumbha answers quick questions (time, date, sums, a one-line fact, your saved notes) in one
   sentence and hands open conversation to Ravana. On Gemini the card shows what it's thinking ("Thought for 3 s").
+- ✅ **Gemini for hard questions.** A long "why" or an "explain ..." question goes to Gemini, which explains better
+  than a small local model (first words in under 2 seconds). Commands, quick questions and lookups stay local, and if
+  Gemini is out of quota or offline the local model answers instead. `GEMINI_HARD=off` keeps everything local.
 - ✅ **Never stuck on quota.** Gemini's free tier limits each model separately (about 20 requests a day for 2.5 Flash),
   so each character has a chain of models and moves to the next when one runs out or is overloaded.
 
@@ -201,7 +204,11 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 | Setting | Default | What it does |
 |---|---|---|
 | `GEMINI_API_KEY` | (required) | Your free Gemini key |
-| `LOCAL_ONLY` | `0` | `1` = the local model does everything (commands, questions, doubts, live lookups, conversation); Gemini is never called and Ravana is off |
+| `LOCAL_ONLY` | `0` | `1` = the local model does everything (commands, questions, doubts, live lookups, conversation) and Ravana is off; only hard questions go to Gemini (see `GEMINI_HARD`) |
+| `GEMINI_HARD` | `on` | A long "why" or an "explain ..." question goes to Gemini when a key is set; the local model answers if Gemini can't. `off` = always local |
+| `HARD_MIN_WORDS` | `6` | How long a "why" / "how does" question must be to count as hard ("explain ..." needs 3 words) |
+| `HARD_GEMINI_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite` | Gemini models for hard questions, tried in turn |
+| `HARD_THINKING` | `512` | Gemini's thinking budget for a hard question, in tokens (`-1` = Gemini decides, slower) |
 | `HOME_CITY` | (empty) | City for "what's the weather" when no place is said |
 | `NEWS_REGION` | `IN` | Country for news headlines and for picking the right town in weather lookups |
 | `HEARD_KEEP` | `40` | Recent things you said kept in `data/heard` (wav + text, on this PC only) for testing recognition; `0` = keep none |
