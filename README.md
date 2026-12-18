@@ -78,10 +78,12 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   Left click opens the widget; right click has the same switches, plus **Start with Windows** and **Quit**.
 - ✅ **Widget.** Kumbha on or off (on means the hotkey and the wake word work), subtitles on or off, model health
   (brain, Gemini quota, ears, voice speed, microphone) and the Ravana switch.
-- ✅ **The island.** While Kumbha is awake, a black card with only his live face and a waveform sits right under the
-  notch, growing out of it and folding back in when he sleeps. With subtitles on, his words show under the face.
-  Click the card to type: it shrinks into a Dynamic-Island capsule with the text box inside. The island never takes
-  the keyboard focus by itself, so "minimise this" still means the window you were in.
+- ✅ **The island.** While Kumbha is awake, a black card with only his live face (straight ahead, the whole head) and
+  a waveform sits at the top middle of the screen, growing out of the top and folding back in when he sleeps. With
+  subtitles on, it turns into a Dynamic-Island capsule while he talks: a small face on the left and his words beside
+  it (up to three lines); with subtitles off it stays a card. Click the island to type: it becomes a capsule with the
+  text box inside. Sizes follow the screen, and the rounded edges are smooth (the window is see-through around them).
+  The island never takes the keyboard focus by itself, so "minimise this" still means the window you were in.
 - ✅ **Start with Windows.** A Startup shortcut that runs Kumbha with `pythonw` (no console window).
 
 **The full-screen card (`uv run kumbha --card`)**
@@ -238,8 +240,8 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 | `KUMBHA_BROWSER` | `brave` | Browser for "open the browser", websites and searches (brave, chrome, firefox, edge) |
 | `VOICE_WAKE` | `on` | Listen for "Hey Kumbha" / "Wake up, Kumbhakarna" in standby (`off` = hotkey only) |
 | `KUMBHA_HOTKEY` | `ctrl+alt+k` | The wake-up hotkey |
-| `KUMBHA_UI` | `island` | `island` = tray, widget and the island under the notch; `card` = the old full-screen card |
-| `ISLAND_TOP` / `CAPSULE_TOP` | `31` / `31` | How far below the top of the screen the card and the typing capsule sit (logical pixels) |
+| `KUMBHA_UI` | `island` | `island` = tray, widget and the island at the top of the screen; `card` = the old full-screen card |
+| `ISLAND_TOP` | `10` | How far below the top of the screen the island sits (logical pixels) |
 | `FOLLOW_UP_S` | `20` | Seconds Kumbha waits for a follow-up before going back to standby |
 | `CHAT_IDLE_S` | `180` | Ravana's conversation mode: seconds of silence before he goes back to standby |
 | `BARGE_IN` | `on` | Talking over Kumbha interrupts it (`off` to disable) |

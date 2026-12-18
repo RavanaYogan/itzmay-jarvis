@@ -2,13 +2,14 @@
 
 - Tray icon (a Face ID glyph): white when Kumbha is on, red while he's awake (blue for Ravana), grey when off.
   Left click opens the widget; right click has the same switches as a menu.
-- The island (ui/island.html): a black card under the notch with his live face while he's awake; typing shrinks it
-  into a Dynamic-Island capsule. It never takes the keyboard focus by itself, so "minimise this" still means the
-  window you were in.
+- The island (ui/island.html): a black card at the top middle of the screen with his live face while he's awake.
+  Typing, or his subtitles, turn it into a Dynamic-Island capsule. It never takes the keyboard focus by itself, so
+  "minimise this" still means the window you were in.
 - The widget (ui/widget.html): Kumbha on/off (on = the hotkey works), Ravana on/off, start with Windows, health.
 
 Both windows are pywebview (WebView2) windows, frameless, transparent and always on top, loading their pages
-from the app's own server (so they get the run's token). Windows only.
+from the app's own server (so they get the run's token). The pages draw the rounded shapes themselves, so the edges
+are smooth; the windows are only as big as the shapes. Windows only.
 """
 
 import ctypes
@@ -31,11 +32,10 @@ log = logging.getLogger(__name__)
 
 SETTINGS = ROOT / "data" / "settings.json"
 STARTUP_LINK = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Kumbha.lnk"
-ISLAND_TOP = int(os.getenv("ISLAND_TOP", "31") or 31)  # logical pixels from the top of the screen: right under the notch
-CAPSULE_TOP = int(os.getenv("CAPSULE_TOP", "31") or 31)  # the typing capsule sits higher, right against the notch
+ISLAND_TOP = int(os.getenv("ISLAND_TOP", "10") or 10)  # logical pixels from the top of the screen (top middle)
 ISLAND_ANIM_S = 0.32  # how long the island takes to change shape
-ISLAND_TUCKED = (120, 32, 16)  # the size it grows from and folds back into, under the notch (logical px, radius)
-WIDGET_SIZE = (340, 540)  # logical pixels
+ISLAND_TUCKED = (120, 32)  # the size it grows from and folds back into, at the top (logical px)
+WIDGET_SIZE = (340, 504)  # logical pixels
 COLORS = {"on": (245, 245, 245), "kumbha": (255, 59, 59), "chat": (43, 140, 255), "off": (120, 120, 126)}
 
 u32 = ctypes.windll.user32 if os.name == "nt" else None
@@ -113,7 +113,8 @@ def handle(window) -> int | None:
 
 
 def as_tool_window(h: int) -> None:
-    """Keep a window out of the taskbar and Alt+Tab, without the thin border and round corners Windows 11 adds."""
+    """Keep a window out of the taskbar and Alt+Tab, without what Windows 11 adds around it: the thin border, its own
+    round corners and the system backdrop (a dark grey fill that showed in the corners of the rounded shapes)."""
     style = u32.GetWindowLongW(h, GWL_EXSTYLE)
     u32.SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW)
     try:
@@ -121,14 +122,39 @@ def as_tool_window(h: int) -> None:
         none, square = ctypes.c_uint(0xFFFFFFFE), ctypes.c_uint(1)  # DWMWA_COLOR_NONE, DWMWCP_DONOTROUND
         dwm.DwmSetWindowAttribute(W.HWND(h), 34, ctypes.byref(none), 4)  # DWMWA_BORDER_COLOR
         dwm.DwmSetWindowAttribute(W.HWND(h), 33, ctypes.byref(square), 4)  # DWMWA_WINDOW_CORNER_PREFERENCE
+        no_backdrop = ctypes.c_uint(1)  # DWMSBT_NONE
+        dwm.DwmSetWindowAttribute(W.HWND(h), 38, ctypes.byref(no_backdrop), 4)  # DWMWA_SYSTEMBACKDROP_TYPE
     except (OSError, AttributeError):
         pass  # Windows 10: no such border
 
 
-def shape(h: int, w: int, hh: int, r: int) -> None:
-    """Cut the window to a rounded rectangle: outside it is plain desktop (see-through and click-through)."""
-    rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, hh + 1, 2 * r, 2 * r)
-    u32.SetWindowRgn(W.HWND(h), rgn, True)  # Windows owns the region from here
+class MARGINS(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_int), ("right", ctypes.c_int), ("top", ctypes.c_int), ("bottom", ctypes.c_int)]
+
+
+def see_through(window) -> None:
+    """Make a transparent pywebview window really see-through: the page's transparent parts show the desktop and
+    its rounded edges blend into it. pywebview only makes the page transparent; the form behind it still paints
+    grey. Painted black and covered by the glass frame (with no backdrop, see as_tool_window), black is see-through."""
+    try:
+        from System import Action
+        from System.Drawing import Color
+        form = window.native
+        form.Invoke(Action(lambda: setattr(form, "BackColor", Color.Black)))
+        h = handle(window)
+        ctypes.windll.dwmapi.DwmExtendFrameIntoClientArea(W.HWND(h), ctypes.byref(MARGINS(-1, -1, -1, -1)))
+    except Exception as e:  # the window keeps a plain background: still works, the corners just aren't clear
+        log.warning("Window transparency failed: %s", e)
+
+
+def dress(window) -> int | None:
+    """Tool window, no Windows 11 extras, see-through. Done again before every show: pywebview finishes making the
+    window after the ready callback, and what's set too early is lost."""
+    h = handle(window)
+    if h:
+        as_tool_window(h)
+        see_through(window)
+    return h
 
 
 def scale_of(h: int) -> float:
@@ -172,44 +198,49 @@ class _IslandApi:  # what island.html may call (pywebview exposes public methods
     def __init__(self, island: "Island") -> None:
         self._island = island
 
-    def fit(self, width, height, radius) -> None:
-        self._island.fit(int(width), int(height), int(radius))
+    def fit(self, width, height) -> None:
+        self._island.fit(int(width), int(height))
 
     def activate(self) -> None:
         self._island.activate()
 
 
 class Island:
-    """The black card under the notch: shown while Kumbha is awake, hidden in standby.
+    """The black card at the top middle of the screen: shown while Kumbha is awake, hidden in standby.
 
-    The window has the island's exact rounded shape (a window region), so there's no transparency to fake: the
-    page asks for a size (fit) and the window springs to it. It grows out of the notch and folds back into it."""
+    The window is transparent and exactly as big as the island; the page draws the rounded black shape (smooth,
+    anti-aliased edges) and asks for a size (fit), and the window springs to it. It grows out of the top of the
+    screen and folds back into it."""
 
     AWAKE = {"waking", "listening", "thinking", "speaking"}
 
     def __init__(self, url: str) -> None:
-        self.want = (176, 176, 38)  # the size the page asked for (logical px, corner radius)
+        self.want = (176, 176)  # the size the page asked for (logical px)
         self.now = ISLAND_TUCKED  # the size on screen
         self.shown = False
         self.gen = 0  # bumped on every new animation: an older one stops
         self.lock = threading.Lock()
         self.window = webview.create_window("Kumbha island", url, js_api=_IslandApi(self), width=220, height=220,
                                             frameless=True, on_top=True, x=-4000, y=-4000, resizable=False,
-                                            easy_drag=False, background_color="#000000", min_size=(1, 1),
+                                            easy_drag=False, transparent=True, min_size=(1, 1),
                                             shadow=False)  # no Windows frame behind the rounded shape
+        self.window.events.loaded += self._loaded
 
     def setup(self) -> None:
         h = handle(self.window)
         if h:  # created off screen; hidden until Kumbha wakes
-            as_tool_window(h)
             u32.ShowWindow(W.HWND(h), SW_HIDE)
 
-    def _apply(self, hwnd: int, w: float, hh: float, r: float) -> None:
+    def _loaded(self) -> None:
+        """pywebview shows a transparent window whenever its page loads: keep it hidden while Kumbha sleeps."""
+        h = handle(self.window)
+        if h and not self.shown:
+            u32.ShowWindow(W.HWND(h), SW_HIDE)
+
+    def _apply(self, hwnd: int, w: float, hh: float) -> None:
         s, mon = scale_of(hwnd), primary_rect()
-        pw, ph, pr = round(w * s), round(hh * s), round(r * s)
-        top = CAPSULE_TOP + (ISLAND_TOP - CAPSULE_TOP) * min(1.0, max(0.0, (hh - 40) / 136))
-        place(hwnd, mon.left + (mon.right - mon.left - pw) // 2, mon.top + round(top * s), pw, ph)
-        shape(hwnd, pw, ph, pr)
+        pw, ph = round(w * s), round(hh * s)
+        place(hwnd, mon.left + (mon.right - mon.left - pw) // 2, mon.top + round(ISLAND_TOP * s), pw, ph)
 
     def _animate(self, to: tuple, then=None) -> None:
         """Spring from the current shape to `to` (with a little overshoot), on its own thread."""
@@ -240,8 +271,8 @@ class Island:
 
         threading.Thread(target=run, daemon=True).start()
 
-    def fit(self, w: int, h: int, r: int) -> None:
-        self.want = (w, h, r)
+    def fit(self, w: int, h: int) -> None:
+        self.want = (w, h)
         if self.shown:
             self._animate(self.want)
 
@@ -260,7 +291,8 @@ class Island:
         hwnd = handle(self.window)
         if not hwnd:
             return
-        if awake:  # grow out of the notch
+        if awake:  # grow out of the top of the screen
+            dress(self.window)
             with self.lock:
                 self.gen += 1
                 self.now = ISLAND_TUCKED
@@ -287,26 +319,30 @@ class Widget:
     def __init__(self, url: str) -> None:
         self.window = webview.create_window("Kumbha widget", url, js_api=_WidgetApi(self), width=WIDGET_SIZE[0],
                                             height=WIDGET_SIZE[1], frameless=True, on_top=True, x=-4000, y=-4000,
-                                            resizable=False, easy_drag=False, background_color="#0d0d0f", shadow=False)
+                                            resizable=False, easy_drag=False, transparent=True, shadow=False)
+        self.window.events.loaded += self._loaded
         self.visible = False
+
+    def _loaded(self) -> None:  # pywebview shows a transparent window when its page loads
+        h = handle(self.window)
+        if h and not self.visible:
+            u32.ShowWindow(W.HWND(h), SW_HIDE)
 
     def setup(self) -> None:
         h = handle(self.window)
         if h:
-            as_tool_window(h)
             u32.ShowWindow(W.HWND(h), SW_HIDE)
 
     def toggle(self) -> None:
         self.hide() if self.visible else self.show()
 
     def show(self) -> None:
-        h = handle(self.window)
+        h = dress(self.window)
         if not h:
             return
         s, work = scale_of(h), primary_rect(work=True)
         w, hh = round(WIDGET_SIZE[0] * s), round(WIDGET_SIZE[1] * s)
         place(h, work.right - w - round(12 * s), work.bottom - hh - round(12 * s), w, hh)
-        shape(h, w, hh, round(16 * s))
         bring_forward(h)
         self.visible = True
 

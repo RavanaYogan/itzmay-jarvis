@@ -1186,6 +1186,7 @@
       if (st === "listening") { yaw = S.mouseX * .18 + Math.sin(t * .35) * .015; pitch = S.mouseY * .12 - .02; eyeYaw = S.mouseX * .12; eyePitch = S.mouseY * .08; }
       if (st === "thinking") { yaw = .28 + Math.sin(t * .35) * .04; pitch = -.12; eyeYaw = .2; eyePitch = -.15; }
       if (st === "speaking") pitch += .05 * mouth[0];
+      if (MINI) yaw = pitch = eyeYaw = eyePitch = 0;  // the island: he faces straight ahead, the head stays still
       look.yaw += (yaw - look.yaw) * ease(4); look.pitch += (pitch - look.pitch) * ease(4);
       look.eyeYaw += (eyeYaw - look.eyeYaw) * ease(14); look.eyePitch += (eyePitch - look.eyePitch) * ease(14);
       face.look(look.yaw, look.pitch, look.eyeYaw, look.eyePitch);
@@ -1222,7 +1223,7 @@
       think += ((st === "thinking" ? 1 : 0) - think) * ease(3);
       const su = sheet.u;
       su.uAlpha.value = smooth(.3, .8, morph) * (st === "error" ? .4 : 1);
-      lean += ((st === "listening" ? 1.08 : 1) - lean) * ease(3);  // listening: the face leans in a little
+      lean += ((st === "listening" && !MINI ? 1.08 : 1) - lean) * ease(3);  // listening: the face leans in a little
       su.uPush.value = smooth(.45, 1, morph) * lean * sag;
       su.uReveal.value = smooth(.3, 1, morph) * 7;
       su.uThink.value = think;
@@ -1252,7 +1253,8 @@
     // Fixed lens; the camera moves back to fit more.
     const SHOWN = MINI ? .92 : .74;  // top share of the screen above the conversation (mini: no conversation)
     const FRAMES = { orb: { top: ORB_C.y + ORB_R * 2.05, bottom: ORB_C.y - ORB_R * 2.05 },
-                     close: { top: ORB_C.y + 2.0, bottom: ORB_C.y - 2.4 }, far: { top: ORB_C.y + 3.1, bottom: ORB_C.y - 4.8 } };
+                     close: MINI ? { top: ORB_C.y + 2.5, bottom: ORB_C.y - 2.5 } : { top: ORB_C.y + 2.0, bottom: ORB_C.y - 2.4 },
+                     far: { top: ORB_C.y + 3.1, bottom: ORB_C.y - 4.8 } };  // mini: the whole head, centred
     function place(m) {
       const lerp = (a, b, k) => a + (b - a) * k, { orb: o, close, far } = FRAMES;
       const top = lerp(o.top, lerp(close.top, far.top, zoom), m), bottom = lerp(o.bottom, lerp(close.bottom, far.bottom, zoom), m);

@@ -5,51 +5,55 @@
 <meta name="kumbha-token" content="__KUMBHA_TOKEN__"><!-- filled in by the app for this run -->
 <title>Kumbha island</title>
 <style>
-  /* Under the notch while Kumbha is awake: a black card with only his live face and a waveform (pen top right).
-     Typing: the card shrinks into a Dynamic-Island capsule with the text box inside; sending grows it back. */
-  :root { --rgb: 255, 43, 43; --accent: rgb(var(--rgb)); --spring: cubic-bezier(.32, 1.22, .45, 1); }
+  /* At the top middle of the screen while Kumbha is awake. Three shapes, all black:
+     - the card: only his live face and a waveform;
+     - subtitles on and he's talking: a Dynamic-Island capsule, small face on the left, his words beside it;
+     - typing: a capsule with the text box (and the send button on the right).
+     Sizes follow the screen: --u is one "design pixel" (the card is 176 of them). The window is transparent and as big
+     as the shape; this page draws the rounded black shape, so its edges are smooth. */
+  :root { --rgb: 255, 43, 43; --accent: rgb(var(--rgb)); --spring: cubic-bezier(.32, 1.22, .45, 1); --u: 1px; --k: 1; --capw: 360px; }
   :root[data-who="chat"] { --rgb: 43, 140, 255; }
   * { box-sizing: border-box; margin: 0; }
-  html, body { background: #000; overflow: hidden; height: 100%;
-               font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #f2f2f2; }
-  /* the window itself has the island's rounded shape (the app cuts it and animates it): the page just fills it */
-  #island { position: fixed; inset: 0; background: #000; overflow: hidden; }  /* pure black, no outline */
-  /* the face: a live view of the hologram (lip sync, blinks, the turn when switching to Ravana) */
-  #face { position: absolute; left: 50%; top: 18px; margin-left: 0; width: 112px; height: 112px; transform: translateX(-50%);
-          border-radius: 50%; overflow: hidden; background: #000; transition: all .5s var(--spring); cursor: pointer; }
+  html, body { background: transparent; overflow: hidden; height: 100%;
+               font: calc(14 * var(--u))/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #f2f2f2; }
+  /* the window springs to the size the page asks for; the shape fills it (a pill once it's short) */
+  #island { position: fixed; inset: 0; background: #000; overflow: hidden; border-radius: min(calc(38 * var(--u)), 50vh); }
+  /* the face: a live view of the hologram (lip sync, blinks, the turn when switching to Ravana); the whole head,
+     straight ahead, on black. In the capsules it's a small round badge on the left. */
+  #face { position: absolute; left: 50%; top: calc(10 * var(--u)); width: calc(124 * var(--u)); height: calc(124 * var(--u));
+          transform: translateX(-50%); overflow: hidden; background: #000; border-radius: 0; cursor: pointer;
+          transition: all .5s var(--spring); }
   #face iframe { position: absolute; left: 50%; top: 50%; width: 220px; height: 220px; border: 0; pointer-events: none;
-                 transform: translate(-50%, -50%) scale(.56); transition: transform .5s var(--spring); }
-  #island.typing #face { left: 6px; top: 6px; transform: none; width: 28px; height: 28px; border-radius: 50%;
-                         box-shadow: 0 0 0 1.5px rgba(var(--rgb), .6); }
-  #island.typing #face iframe { transform: translate(-50%, -50%) scale(.16); }
+                 transform: translate(-50%, -50%) scale(calc(124 * var(--k) / 220)); transition: transform .5s var(--spring); }
+  #island.capsule #face { left: calc(6 * var(--u)); top: calc(6 * var(--u)); width: calc(28 * var(--u)); height: calc(28 * var(--u));
+                          transform: none; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(var(--rgb), .6); }
+  #island.capsule #face iframe { transform: translate(-50%, -50%) scale(calc(40 * var(--k) / 220)); }
   /* waveform under the face: your voice while he listens, his while he talks, a ripple while he thinks */
-  #bars { position: absolute; left: 50%; top: 136px; transform: translateX(-50%); display: flex; gap: 3px; align-items: center;
-          height: 24px; transition: opacity .2s; }
-  #bars i { width: 3px; height: 3px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 6px rgba(var(--rgb), .7);
-            transition: height .08s; }
-  #island.typing #bars { opacity: 0; }
+  #bars { position: absolute; left: 50%; top: calc(140 * var(--u)); transform: translateX(-50%); display: flex;
+          gap: calc(3 * var(--u)); align-items: center; height: calc(24 * var(--u)); transition: opacity .2s; }
+  #bars i { width: calc(3 * var(--u)); height: 3px; border-radius: 2px; background: var(--accent);
+            box-shadow: 0 0 6px rgba(var(--rgb), .7); transition: height .08s; }
+  #island.capsule #bars { opacity: 0; }
   #island[data-state="thinking"] #bars i { animation: think 1.1s ease-in-out infinite; }
-  @keyframes think { 50% { height: 16px; opacity: .5; } }
-  /* the send button (right of the capsule) */
-  #pen { position: absolute; right: 6px; top: 6px; width: 28px; height: 28px; border-radius: 50%; border: 0; cursor: pointer;
-         display: grid; place-items: center; background: var(--accent); color: #fff; opacity: 0; pointer-events: none;
-         transition: opacity .2s; }  /* only in the capsule, as the send button; the card has no buttons */
+  @keyframes think { 50% { height: calc(16 * var(--u)); opacity: .5; } }
+  /* subtitles (a switch in the tray widget): his words in the capsule, beside the face; up to three lines */
+  #sub { position: absolute; left: calc(44 * var(--u)); top: calc(9 * var(--u)); width: calc(var(--capw) - 60 * var(--u));
+         font-size: calc(13.5 * var(--u)); line-height: calc(19 * var(--u)); color: #ececec; opacity: 0; pointer-events: none;
+         max-height: calc(57 * var(--u)); overflow: hidden; transition: opacity .2s; }
+  #island.subs #sub { opacity: 1; transition-delay: .25s; }
+  /* the send button (right of the typing capsule) */
+  #pen { position: absolute; right: calc(6 * var(--u)); top: calc(6 * var(--u)); width: calc(28 * var(--u));
+         height: calc(28 * var(--u)); border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center;
+         background: var(--accent); color: #fff; opacity: 0; pointer-events: none; transition: opacity .2s; }
   #island:not(.typing) { cursor: text; }
   #island.typing #pen { opacity: 1; pointer-events: auto; transition-delay: .2s; }
-  #pen:hover { background: rgba(var(--rgb), .35); color: #fff; }
-  #pen svg { width: 13px; height: 13px; }
-  #pen .edit { display: none; }
-  /* subtitles (a switch in the tray widget): his words under the waveform, the card grows to fit them */
-  #sub { position: absolute; left: 14px; right: 14px; top: 172px; text-align: center; font-size: 13.5px; line-height: 1.4;
-         color: #e8e8e8; opacity: 0; transition: opacity .25s; display: -webkit-box; -webkit-line-clamp: 3;
-         -webkit-box-orient: vertical; overflow: hidden; }
-  #island.subs #sub { opacity: 1; transition-delay: .2s; }
-  #island.typing #sub { opacity: 0; transition-delay: 0s; }
-  /* the text box inside the capsule */
-  form { position: absolute; left: 44px; right: 42px; top: 0; height: 40px; display: flex; align-items: center;
-         opacity: 0; pointer-events: none; transition: opacity .15s; }
+  #pen:hover { background: rgba(var(--rgb), .35); }
+  #pen svg { width: calc(13 * var(--u)); height: calc(13 * var(--u)); }
+  /* the text box inside the typing capsule */
+  form { position: absolute; left: calc(44 * var(--u)); right: calc(42 * var(--u)); top: 0; height: calc(40 * var(--u));
+         display: flex; align-items: center; opacity: 0; pointer-events: none; transition: opacity .15s; }
   #island.typing form { opacity: 1; pointer-events: auto; transition-delay: .2s; }
-  input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: #fff; font: inherit; font-size: 14px; }
+  input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: #fff; font: inherit; }
   input::placeholder { color: #8a8a8a; }
   form.secret input { letter-spacing: .3em; }
   form.secret input::placeholder { letter-spacing: normal; color: #fbbf24; }
@@ -61,8 +65,7 @@
   <div id="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
   <div id="sub" aria-live="polite"></div>
   <form id="form" autocomplete="off"><input id="input" placeholder="Type something…" aria-label="Message"></form>
-  <button id="pen" aria-label="Type a message">
-    <svg class="edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>
+  <button id="pen" aria-label="Send">
     <svg class="send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
   </button>
 </div>
@@ -74,17 +77,31 @@
     fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Kumbha-Token": TOKEN }, body: JSON.stringify(body) });
   const api = () => window.pywebview?.api;  // the app's window controls (size, focus); absent in a normal browser
   const AWAKE = new Set(["waking", "listening", "thinking", "speaking"]);
-  const CARD = [176, 176], CAPSULE = [360, 40];  // island sizes (logical px)
   let state = "asleep", typing = false, pwFor = null, mic = 0, mouthEnv = null, shown = false, subtitles = true, subTimer = null;
 
-  // the app gives the window the island's size and rounded shape (and animates it)
-  function size() {
-    island.classList.toggle("typing", typing);
-    const subs = subtitles && !typing && $("sub").textContent.trim() !== "";
-    island.classList.toggle("subs", subs);
-    const [w, h0] = typing ? CAPSULE : CARD, h = h0 + (subs ? Math.min($("sub").scrollHeight, 60) + 14 : 0);
-    api()?.fit(w, h, typing ? 20 : 38);
+  // sizes follow the screen (logical px): the card is about a fifth of the screen's height, the capsules a quarter
+  // of its width; everything inside scales with the card (--u)
+  const clamp = (lo, v, hi) => Math.min(hi, Math.max(lo, v));
+  function metrics() {
+    const card = Math.round(clamp(150, screen.height * .183, 240)), u = card / 176;
+    const capw = Math.round(clamp(300, screen.width * .235, 460));
+    document.documentElement.style.setProperty("--u", u + "px");
+    document.documentElement.style.setProperty("--k", u);
+    document.documentElement.style.setProperty("--capw", capw + "px");
+    return { card, u, capw };
   }
+  // pick the shape and ask the app for the window's size (it animates the window; this page draws the shape)
+  function size() {
+    const { card, u, capw } = metrics(), sub = $("sub");
+    const subs = subtitles && !typing && sub.textContent.trim() !== "";
+    island.classList.toggle("typing", typing);
+    island.classList.toggle("subs", subs);
+    island.classList.toggle("capsule", typing || subs);
+    if (typing) api()?.fit(capw, Math.round(40 * u));
+    else if (subs) api()?.fit(capw, Math.round(Math.max(40 * u, Math.min(sub.scrollHeight, 57 * u) + 18 * u)));
+    else api()?.fit(card, card);
+  }
+  addEventListener("resize", () => { if (!shown) metrics(); });
   function show(on) {
     if (on === shown) return;
     shown = on;
@@ -130,13 +147,18 @@
       if (state !== "listening") mic = 0;
     },
     character(ev) { document.documentElement.dataset.who = ev.who; },
-    settings(ev) { subtitles = !!ev.subtitles; size(); },
+    settings(ev) { subtitles = !!ev.subtitles; if (!subtitles) $("sub").textContent = ""; size(); },
     user() { clearTimeout(subTimer); $("sub").textContent = ""; size(); },
-    delta(ev) {  // the newest words; the box keeps the last three lines
+    delta(ev) {  // the newest words (only with subtitles on); the capsule keeps the last three lines
+      if (!subtitles) return;
       clearTimeout(subTimer);
       const s = $("sub");
       s.textContent = (s.textContent + ev.text).replace(/^\s+/, "");
-      if (s.textContent.length > 220) s.textContent = "…" + s.textContent.slice(-200).replace(/^\S*\s/, "");
+      while (s.scrollHeight > s.offsetHeight + 1 || s.textContent.length > 400) {  // drop the oldest words
+        const cut = s.textContent.replace(/^…?\S*\s+/, "");
+        if (cut === s.textContent || !cut) break;
+        s.textContent = "…" + cut;
+      }
       size();
     },
     done() { clearTimeout(subTimer); subTimer = setTimeout(() => { $("sub").textContent = ""; size(); }, 5000); },
@@ -155,7 +177,7 @@
   };
 
   $("pen").onclick = (e) => { e.stopPropagation(); $("form").requestSubmit(); };
-  // click the card to type (it cuts him off if he's talking); click the face in the capsule to go back
+  // click the island to type (it cuts him off if he's talking); click the face in the typing capsule to go back
   island.onclick = (e) => {
     if (typing) { if (e.target.closest("#face")) stopTyping(); return; }
     if (["thinking", "speaking"].includes(state)) post("/api/stop");
@@ -186,14 +208,15 @@
   $("holo").src = "/?mini=1" + (demo ? `&demo=${demo === "speaking" ? "speaking" : "listening"}&still=1` + (params.get("who") === "chat" ? "&who=chat" : "") : "");
   $("holo").onload = () => $("holo").contentWindow.postMessage({ run: shown }, location.origin);
 
-  // ?demo=listening|speaking|thinking|typing (&who=chat) previews the island without the app
+  metrics();
+  // ?demo=listening|speaking|subs|thinking|typing (&who=chat) previews the island without the app
   if (demo) {
     if (params.get("who") === "chat") handlers.character({ who: "chat" });
-    handlers.state({ state: demo === "typing" ? "listening" : demo });
+    handlers.state({ state: { typing: "listening", subs: "speaking" }[demo] || demo });
     if (demo === "listening") setInterval(() => handlers.level({ db: 10 + Math.random() * 24 }), 100);
     if (demo === "speaking") setInterval(() => handlers.mouth({ frames: [[.3], [.8], [1], [.6], [.9], [.2], [.7], [.4], [0], [.6]], dt: .08, delay: 0 }), 800);
     if (demo === "typing") startTyping();
-    if (demo === "speaking") handlers.delta({ text: "Done, Master. Spotify's open and the volume is at thirty." });
+    if (demo === "speaking" || demo === "subs") handlers.delta({ text: "Done, Master. Spotify's open and the volume is at thirty." });
   } else {
     connect();
   }
