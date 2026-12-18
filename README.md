@@ -22,7 +22,8 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ **Wake word.** In standby, "Hey Kumbha" or "Wake up, Kumbhakarna" wakes him with a spoken greeting ("Welcome back, Master.
   Good evening. Ready when you are."). "Hey Kumbha, open Notepad" wakes him and does it in one go. What the mic hears in
   standby is checked for the wake phrase only, never kept or logged.
-- ✅ **Hotkey wake-up.** `Ctrl+Alt+K` wakes him too.
+- ✅ **Hotkey on and off.** `Ctrl+Alt+K` wakes him too, and the same key ends the conversation: pressed while he's
+  listening, thinking or talking, he stops, says "Thank you. Bye, Master." and goes back to standby.
 - ✅ **Voice commands.** Speech recognition on your GPU (faster-whisper); replies are spoken sentence by sentence as they stream in.
 - ✅ **Command assistant.** A local model (Qwen3 4B Instruct through Ollama, offline) or Gemini decides what to do and calls
   the right actions. Kumbha answers quick questions (time, date, sums, a one-line fact, your saved notes) in one
@@ -40,7 +41,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ **Switching** by voice or typing: "switch to Ravana", "to Ravana", "Ravana", "conversation mode", "chat mode" → Ravana;
   "hey Kumbha", "wake up, Kumbhakarna", "switch back" → Kumbha; "switch" swaps. "Hey Kumbha, open Notepad" switches and does it in one go.
 - ✅ **Follow-ups.** After an answer Kumbha keeps listening for a few seconds, so you can give the next command.
-- ✅ **Interrupting.** Talk over Kumbha (or press the hotkey or X) and it stops at once and listens again. The words
+- ✅ **Interrupting.** Talk over Kumbha (or press X) and it stops at once and listens again. The words
   you said while cutting in become the start of your next command, so nothing is lost.
 - ✅ **Back to standby.** It sleeps again on silence or when you say "that's all", "go to sleep", "thanks Kumbha" or "goodbye".
 - ✅ **Typing works too.** Type in the card instead of talking.
@@ -157,8 +158,8 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 | Wake it | Say "Hey Kumbha" or "Wake up, Kumbhakarna", press `Ctrl+Alt+K`, or the mic button on the card |
 | Talk | Just speak after the greeting; pause when you're done |
 | Type instead | Type in the box at the bottom and press Enter |
-| Interrupt | Talk over it, or press the hotkey or X |
-| End the conversation | Say "that's all" or "thanks Kumbha", stay quiet a few seconds, or press the hotkey while it listens |
+| Interrupt | Talk over it, or press X |
+| End the conversation | Press the hotkey again (any time he's awake), say "that's all" or "thanks Kumbha", or stay quiet a few seconds |
 | Talk with Ravana | Say or type "switch to Ravana", "to Ravana", "conversation mode", "chat mode" or "switch" |
 | Back to Kumbha | Say or type "hey Kumbha", "wake up, Kumbhakarna" or "switch back" |
 | Zoom the hologram | Mouse wheel over the face |

@@ -5,8 +5,9 @@ Serves http://127.0.0.1:8765 and opens it as an app window.
 
 Flow:  asleep --wake phrase or hotkey--> greeting --> listening --> thinking/speaking --> listening (follow-up) --> asleep
 - "Hey Kumbha" or "Wake up, Kumbhakarna" wakes him from standby (VOICE_WAKE=off turns that off), and so does
-  KUMBHA_HOTKEY (.env, default ctrl+alt+k); pressed again while he talks it cuts him off, pressed while he
-  listens it sends him back to sleep. Typing in the card also wakes him (without a greeting).
+  KUMBHA_HOTKEY (.env, default ctrl+alt+k). Pressed again while he's awake (listening, thinking or talking), the
+  same key ends the conversation: he stops, says "Thank you. Bye, Master." and goes back to standby.
+  Typing in the card also wakes him (without a greeting).
 - Talking over Kumbha (BARGE_IN=on) stops the playback and he listens again. Best with headphones.
 - "That's all", "go to sleep", "thanks Kumbha" or FOLLOW_UP_S seconds of silence end the conversation.
   With Ravana (the chat character) it's conversation mode: he keeps listening for CHAT_IDLE_S seconds of silence.
@@ -195,6 +196,7 @@ class Engine:
         self.inbox: queue.Queue = queue.Queue()
         self.wake = threading.Event()  # hotkey or typed text: wakes him up, or ends listening early
         self.cut = threading.Event()  # set to cut the current reply short
+        self.ending = threading.Event()  # the hotkey was pressed while awake: say goodbye and go to standby
         self.phase = "starting"
         self.speaker: A.Speaker | None = None
         self.tools: T.Tools | None = None
@@ -252,11 +254,29 @@ class Engine:
         self.wake.set()
 
     def hotkey(self) -> None:
+        """Asleep: wake up. Awake: the same key ends the conversation, with a goodbye.
+        While the password is asked for it cancels that instead."""
         log.info("Hotkey while %s", self.phase)
-        if self.phase in ("thinking", "speaking"):
-            self.interrupt()
-        else:  # asleep: wake up; listening: stop listening and go back to sleep
+        if self.phase in ("asleep", "starting", "error") or self.asking:
             self.wake.set()
+            return
+        self.ending.set()
+        if self.speaker:  # stop whatever he's saying or about to say
+            self.cut.set()
+            self.speaker.stop()
+            self.hub.emit(type="interrupted")
+        self.wake.set()
+
+    def bye(self) -> None:
+        """The hotkey ended the conversation: one short goodbye, then standby."""
+        log.info("Conversation ended by the hotkey")
+        self.ending.clear()
+        self.speaker.stop()
+        msg = f"Thank you. Bye, {A.title()}." if self.who == "kumbha" else "Okay, bye. Talk soon."
+        self.hub.emit(type="delta", text=msg)
+        self.hub.emit(type="done")
+        self.speaker.say(msg)
+        self.speaker.wait()
 
     def interrupt(self) -> None:
         if self.phase in ("thinking", "speaking") and self.speaker:
@@ -354,6 +374,8 @@ class Engine:
             with ear.session():  # one open mic for the whole conversation (closed again in standby)
                 self._conversation(stt, ear, typed)
             self.hub.emit(type="mic", on=False)
+            self.ending.clear()
+            self.wake.clear()  # a second press during the goodbye mustn't wake him straight back up
 
     def _sleep(self, stt, ear: A.Listener) -> str | None:
         """Standby until the hotkey, typed text or (VOICE_WAKE) a spoken wake phrase. Returns what was said after
@@ -389,6 +411,9 @@ class Engine:
         """Answer until the person is done: silence, a sleep phrase or the hotkey while listening.
         "Switch to the other mode", "hey Kumbha", "wake up, Kumbhakarna" and the like hand over between the two characters."""
         while True:
+            if self.ending.is_set():  # the hotkey, pressed while he was greeting, thinking or talking
+                self.bye()
+                return
             if text is None:
                 chat = self.who == "chat"  # conversation mode: just talk, no wake word, until a long silence
                 self.state("listening", "Conversation mode - just talk" if chat else "I'm listening")
@@ -397,7 +422,10 @@ class Engine:
                 self.wake.clear()
                 text = self._typed()
                 if audio is None and text is None:  # silence or hotkey: back to sleep
-                    log.info("Conversation over")
+                    if self.ending.is_set():
+                        self.bye()
+                    else:
+                        log.info("Conversation over")
                     return
                 if audio is not None:
                     self.state("thinking", "Transcribing")
