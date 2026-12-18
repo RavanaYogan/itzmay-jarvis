@@ -73,7 +73,18 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ **Voice effect.** An optional deep, metallic effect.
 - ✅ **Voice cloning pipeline.** Record your own clips, prepare long recordings and fine-tune GPT-SoVITS to speak in your voice (optional, see below).
 
-**The card (interface)**
+**In the tray (the default)**
+- ✅ **Tray icon.** A Face ID glyph: white when Kumbha is on, red while he's awake (blue for Ravana), grey when off.
+  Left click opens the widget; right click has the same switches, plus **Start with Windows** and **Quit**.
+- ✅ **Widget.** Kumbha on or off (on means the hotkey and the wake word work), subtitles on or off, model health
+  (brain, Gemini quota, ears, voice speed, microphone) and the Ravana switch.
+- ✅ **The island.** While Kumbha is awake, a black card with only his live face and a waveform sits right under the
+  notch, growing out of it and folding back in when he sleeps. With subtitles on, his words show under the face.
+  Click the card to type: it shrinks into a Dynamic-Island capsule with the text box inside. The island never takes
+  the keyboard focus by itself, so "minimise this" still means the window you were in.
+- ✅ **Start with Windows.** A Startup shortcut that runs Kumbha with `pythonw` (no console window).
+
+**The full-screen card (`uv run kumbha --card`)**
 - ✅ **Full-screen display.** A black-and-red sci-fi screen in its own window: clock, status, conversation in large text, mic and message box.
 - ✅ **Hologram, offline.** An orange orb made of square plates and particles (a few loose plates drift out and back),
   with Saturn-like rings and extra spinning rings of chain links, twinkling stars and streams of 0s and 1s.
@@ -103,7 +114,6 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - **Ravana's own 3D face**, once his character model is ready (until then he wears a crown and earrings on Kumbha's face, in blue).
 - Optional voice check (only answer the owner's voice), so the wake word only answers you.
 - Tamil and Tanglish replies, and the finished cloned voice.
-- Start with Windows (tray icon).
 - More actions, such as files and terminal commands. Anything that deletes or removes will sit behind the same password lock.
 
 ---
@@ -147,23 +157,25 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
    uv run kumbha
    ```
    The first start downloads the speech recognizer and the memory model, so it takes a little longer.
-   When the card says **Standby**, say "Hey Kumbha" (or press the hotkey) and talk.
+   Kumbha goes to the tray (the Face ID icon). Once the widget's status says **Standby**, say "Hey Kumbha" (or press
+   the hotkey) and talk. To start him without a console window, use `.venv\Scripts\pythonw.exe -m kumbha.app`, or
+   turn on **Start with Windows** in the tray menu.
 
-`uv run kumbha --no-window` starts it without opening the card (open http://127.0.0.1:8765 yourself).
+`uv run kumbha --card` opens the old full-screen card instead; `uv run kumbha --no-window` runs only the server.
 
 ## Using Kumbha
 
 | To... | Do this |
 |---|---|
-| Wake it | Say "Hey Kumbha" or "Wake up, Kumbhakarna", press `Ctrl+Alt+K`, or the mic button on the card |
+| Turn Kumbha on or off | The switch in the tray widget (off: the hotkey and the wake word do nothing) |
+| Wake it | Say "Hey Kumbha" or "Wake up, Kumbhakarna", or press `Ctrl+Alt+K` |
 | Talk | Just speak after the greeting; pause when you're done |
-| Type instead | Type in the box at the bottom and press Enter |
+| Type instead | Click the island and type, then press Enter (Esc goes back) |
 | Interrupt | Talk over it, or press X |
 | End the conversation | Press the hotkey again (any time he's awake), say "that's all" or "thanks Kumbha", or stay quiet a few seconds |
 | Talk with Ravana | Say or type "switch to Ravana", "to Ravana", "conversation mode", "chat mode" or "switch" |
 | Back to Kumbha | Say or type "hey Kumbha", "wake up, Kumbhakarna" or "switch back" |
-| Zoom the hologram | Mouse wheel over the face |
-| Leave full screen | `F11` |
+| Use the old full-screen card | `uv run kumbha --card` (mouse wheel zooms, `F11` leaves full screen) |
 
 ### Things you can ask
 
@@ -226,6 +238,8 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 | `KUMBHA_BROWSER` | `brave` | Browser for "open the browser", websites and searches (brave, chrome, firefox, edge) |
 | `VOICE_WAKE` | `on` | Listen for "Hey Kumbha" / "Wake up, Kumbhakarna" in standby (`off` = hotkey only) |
 | `KUMBHA_HOTKEY` | `ctrl+alt+k` | The wake-up hotkey |
+| `KUMBHA_UI` | `island` | `island` = tray, widget and the island under the notch; `card` = the old full-screen card |
+| `ISLAND_TOP` / `CAPSULE_TOP` | `31` / `31` | How far below the top of the screen the card and the typing capsule sit (logical pixels) |
 | `FOLLOW_UP_S` | `20` | Seconds Kumbha waits for a follow-up before going back to standby |
 | `CHAT_IDLE_S` | `180` | Ravana's conversation mode: seconds of silence before he goes back to standby |
 | `BARGE_IN` | `on` | Talking over Kumbha interrupts it (`off` to disable) |

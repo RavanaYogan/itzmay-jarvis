@@ -383,6 +383,7 @@ class Speaker:
         self.playing = False  # True while audio is coming out of the speakers
         self.recent: deque = deque(maxlen=8)  # sentences played lately, to recognise his own echo in the mic
         self.last_played = 0.0  # when the last sentence finished playing
+        self.last_tts: float | None = None  # seconds the last sentence took to make (the tray widget shows it)
         self.online = voice.ready()
         threading.Thread(target=self._worker, daemon=True).start()
 
@@ -432,7 +433,8 @@ class Speaker:
                     t0 = time.perf_counter()
                     out = self.voice.synth(text)
                     if out is not None:
-                        log.debug("TTS %.1fs for %.1fs audio: %s", time.perf_counter() - t0, len(out[0]) / out[1], text)
+                        self.last_tts = time.perf_counter() - t0
+                        log.debug("TTS %.1fs for %.1fs audio: %s", self.last_tts, len(out[0]) / out[1], text)
                     if out is not None and gen == self.gen:
                         if self.on_speaking:
                             self.on_speaking()
