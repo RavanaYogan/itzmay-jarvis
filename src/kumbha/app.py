@@ -517,6 +517,17 @@ def spoken_command(text: str) -> bool:
     return len(A.plain(t).split()) >= 2 and (A.parse_switch(t, "kumbha")[0] is not None or bool(A.SLEEP_WORDS.search(t)))
 
 
+def raise_priority() -> None:
+    """Above-normal CPU priority. The voice (Kokoro) runs on the CPU: when other programs keep the cores busy
+    (the card's animation, a browser, a build) a one-second sentence took 2-9 s to make instead of 0.4 s.
+    Measured with every core busy: 1.9 s at normal priority, 0.5 s above normal."""
+    try:
+        psutil.Process().nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS if os.name == "nt" else -5)
+        log.info("CPU priority: above normal")
+    except (psutil.Error, OSError, AttributeError) as e:
+        log.warning("Couldn't raise the CPU priority: %s", e)
+
+
 def already_running() -> bool:
     try:
         socket.create_connection(("127.0.0.1", PORT), timeout=1).close()
@@ -673,6 +684,7 @@ def main() -> None:
             open_window(url, full=FULLSCREEN)
         return
 
+    raise_priority()
     hub = Hub()
     engine = Engine(hub)
     server = Server((HOST, PORT), make_handler(hub, engine))
