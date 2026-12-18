@@ -2,7 +2,7 @@
 
 Run:  uv run python -m kumbha.assistant          (talk)
       uv run python -m kumbha.assistant --text   (type instead of talking)
-Needs GEMINI_API_KEY in itzmay/.env (see kumbha/brains.py). The voice is picked by KUMBHA_VOICE (see kumbha/voices.py).
+Needs GEMINI_API_KEY in the .env file in the Kumbha folder (see kumbha/brains.py). The voice is picked by KUMBHA_VOICE (see kumbha/voices.py).
 """
 
 import argparse

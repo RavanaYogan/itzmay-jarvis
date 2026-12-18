@@ -530,7 +530,7 @@ class GeminiBrain(Brain):
             if key:
                 log.warning("%s is empty: using %s for %s too", key_env, fallback_env, memory.who)
         if not key:
-            raise RuntimeError(f"{key_env} missing. Put it in itzmay/.env  (get one free at https://aistudio.google.com/apikey)")
+            raise RuntimeError(f"{key_env} missing. Put it in the .env file in the Kumbha folder  (get one free at https://aistudio.google.com/apikey)")
         # v1beta: the default v1 endpoint rejects system instructions.
         # Kept on self: google-genai closes its connection when the Client is freed.
         self.client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta"))
