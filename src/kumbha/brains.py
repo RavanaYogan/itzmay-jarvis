@@ -370,7 +370,9 @@ def start_ollama(url: str) -> bool:
     log.info("Starting the Ollama server: %s serve", exe)
     subprocess.Popen([exe, "serve"], env=os.environ | {"OLLAMA_HOST": host}, stdin=subprocess.DEVNULL,
                      stdout=OLLAMA_LOG.open("a"), stderr=subprocess.STDOUT,
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0))
+                     # a hidden console, not none: Ollama starts a runner process for every GPU check and model load,
+                     # and with DETACHED_PROCESS each of those opened its own terminal window (15 on one start)
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     end = time.monotonic() + OLLAMA_START_S
     while time.monotonic() < end:
         try:
