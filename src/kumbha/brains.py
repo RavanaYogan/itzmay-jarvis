@@ -336,6 +336,22 @@ Memory:
 Because this is spoken: no markdown, bold, lists, emojis, code blocks, URLs or headings. Say numbers, times and symbols the way a person says them aloud."""
 
 
+# CHAT_LANGUAGE=tanglish (default): the chat character talks Tanglish, the way friends in Tamil Nadu talk.
+# The spellings asked for here are the ones kumbha/accent.py reads with Tamil sounds. CHAT_LANGUAGE=english: English.
+TANGLISH = """
+
+Language: Tanglish. Talk the way friends in Tamil Nadu talk: Tamil and English mixed in the same sentence, like "Seri da, naan paathukaren. Don't worry, it'll be fine." At least half of every sentence in Tamil words: the everyday words, feelings, questions and fillers are Tamil; English only where people really say it in English (technical words, names of things, numbers, times). An English word can take a Tamil ending with a hyphen: office-la, phone-ku, AI-nu.
+- Write it only in English letters, never in Tamil script.
+- Spell the Tamil the common Tanglish way: aa for a long a (naan, paaru, vaanga), th for the soft t (thala, theriyum, paathu), dh where it sounds like d (theriyadhu, vandhu), zh for the special l (tamizh, vazhi), double the letter when it's said long (romba, irukken, akka, nalla).
+- Natural words: enna, epdi, seri, illa, aama, romba, konjam, semma, paakalaam, sollu, theriyum, venum, da (to a friend), thala.
+- If the person asks for English only, answer in English until they ask for Tanglish again.
+- The [remember: ...] line stays in plain English."""
+
+
+def chat_language() -> str:
+    return os.getenv("CHAT_LANGUAGE", "tanglish").strip().lower() or "tanglish"
+
+
 def chat_name() -> str:
     return os.getenv("CHAT_NAME", CHAT_NAME).strip() or CHAT_NAME
 
@@ -866,7 +882,8 @@ def kumbha_brain(memory: Memory) -> Brain:
 
 def chat_brain(memory: Memory) -> Brain:
     """The chat character: Gemini on the main key (GEMINI_API_KEY); CHAT_GEMINI_API_KEY only if that one isn't set."""
-    return GeminiBrain(memory, CHAT_PERSONA, 0.7, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
+    persona = CHAT_PERSONA + (TANGLISH if chat_language() == "tanglish" else "")
+    return GeminiBrain(memory, persona, 0.7, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
                        models=model_chain(os.getenv("CHAT_GEMINI_MODELS") or CHAT_GEMINI_MODELS))
 
 

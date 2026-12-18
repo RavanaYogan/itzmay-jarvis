@@ -29,7 +29,7 @@ from kumbha.brains import LOCAL_ONLY, REMEMBER, Brain, Memory, chat_name, kumbha
 from kumbha.log import setup_logging
 from kumbha.record_voice import db
 from kumbha.tools import Tools, password_ok
-from kumbha.voices import CloneVoice, StockVoice, make_voice
+from kumbha.voices import CloneVoice, EdgeVoice, StockVoice, make_voice
 
 log = logging.getLogger(__name__)
 
@@ -96,14 +96,15 @@ def parse_switch(text: str, current: str) -> tuple[str | None, str]:
     name = "(?:" + "|".join(re.escape(n) for n in [own, *NAME_VARIANTS.get(own, [])]) + ")"
     hey = r"(?:hey|hi|hello|ok|okay)[\s,]+"
     lead = rf"^(?:{hey}kumbha[\s,.!]*)?(?:can you\s+|please\s+)?"
+    to = r"(?:sw[iy](?:sh|ss|st)(?:er|to|\s+to)|switchto)"  # "switch to" as Whisper hears it: Swister, Swishto, Swiss to
     t = text.strip()
     rules = [
         ("chat", rf"{lead}(?:switch|change|go)\s+(?:over\s+)?(?:to|the)\s+"  # Whisper sometimes writes "switch the ..."
                  rf"(?:the\s+)?(?:(?:other|second)(?:\s+(?:mode|person|one|assistant|character)\b|[\s.!?]*$)|"  # not "the other tab"
                  rf"(?:chat|conversation|talk(?:ing)?)(?:\s+(?:mode|person|one|assistant|character))?\b)"),
-        ("chat", rf"{lead}(?:(?:switch|change|go|talk)(?:\s+it)?\s+)?(?:over\s+)?(?:to|too|two|do|du)\s+{name}\b"),  # "(switch) to Ravana"
+        ("chat", rf"{lead}(?:(?:(?:switch|change|go|talk)(?:\s+it)?\s+)?(?:over\s+)?(?:to|too|two|do|du)|{to})\s+{name}\b"),  # "(switch) to Ravana"
         ("chat", rf"^(?:{hey}{name}\b|(?:let me\s+)?talk\s+to\s+{name}\b|(?:chat|conversation|talk(?:ing)?)\s+mode\b|{name}[\s.!?]*$)"),
-        ("kumbha", rf"^(?:(?:switch|change|go)(?:\s+it)?\s+(?:back\s+)?(?:to|the|too|two)\s+{KUMBHA_HEARD}\b|switch\s+back\b|"
+        ("kumbha", rf"^(?:(?:(?:switch|change|go)(?:\s+it)?\s+(?:back\s+)?(?:to|the|too|two)|{to})\s+{KUMBHA_HEARD}\b|switch\s+back\b|"
                    rf"command[\s-]+mo(?:de|ve)\b|{hey}kumbha\b)"),
         ("toggle", r"^(?:switch|swap)(?:\s+(?:modes?|characters?|over))?[\s.!]*$"),
     ]
@@ -136,11 +137,14 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", WORDS.sub(" ", text.lower())).strip()
 
 
-def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True) -> str:
+def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bool | None = None) -> str:
     """Words in the audio, or "" when Whisper thinks it was noise (it invents phrases like "Thank you" then).
-    keep=False: not kept in data/heard (standby, when the mic hears the room and not someone talking to him)."""
-    # the names as hotwords: without them Whisper writes "Ravana" as "Revana", "Rabana"... (and it adds no names to noise)
-    hot = "Kumbha, Kumbhakarna" if LOCAL_ONLY else f"Kumbha, Kumbhakarna, {chat_name()}"  # the chat character only while on
+    keep=False: not kept in data/heard (standby, when the mic hears the room and not someone talking to him).
+    chat: the chat character can be switched to (the tray's Ravana switch), so his name is a hotword too."""
+    # the names as hotwords: without them Whisper writes "Ravana" as "Rana", "Revana", "Rabana"... Names only: with
+    # app names too, Whisper wrote the whole list on a noise clip.
+    chat = not LOCAL_ONLY if chat is None else chat
+    hot = f"Kumbha, Kumbhakarna, {chat_name()}" if chat else "Kumbha, Kumbhakarna"
     segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot)[0])
     text = " ".join(s.text for s in segs).strip()
     if not segs:
@@ -373,7 +377,7 @@ def output_delay() -> float:
 class Speaker:
     """Turns sentences into speech on a background thread and plays them in order."""
 
-    def __init__(self, voice: StockVoice | CloneVoice, on_speaking=None, on_audio=None) -> None:
+    def __init__(self, voice: EdgeVoice | StockVoice | CloneVoice, on_speaking=None, on_audio=None) -> None:
         self.voice = voice
         self.q: queue.Queue = queue.Queue()
         self.on_speaking = on_speaking
@@ -387,7 +391,7 @@ class Speaker:
         self.online = voice.ready()
         threading.Thread(target=self._worker, daemon=True).start()
 
-    def use(self, voice: StockVoice | CloneVoice) -> None:
+    def use(self, voice: EdgeVoice | StockVoice | CloneVoice) -> None:
         """Speak with another voice from the next sentence on (switching characters)."""
         self.voice = voice
         self.online = voice.ready()

@@ -1,17 +1,25 @@
 """Text-to-speech voices. KUMBHA_VOICE in .env picks one:
 
-  stock  (default)  open-source male voice (Kokoro), runs locally on the CPU, no server needed
+  edge   (default)  Microsoft's neural Indian-English voices (online, the same voices as Edge's Read Aloud):
+                    EDGE_VOICE for Kumbha (en-IN-NeerjaNeural), CHAT_EDGE_VOICE for Ravana (en-IN-PrabhatNeural).
+                    They say Indian names and Tanglish properly. The reply text goes to Microsoft's voice service;
+                    without internet the offline Kokoro voice below speaks instead.
+  stock             open-source voice (Kokoro), runs locally on the CPU, no server needed
   clone             my cloned voice through the GPT-SoVITS server (python -m kumbha.voice_server)
 
-Stock voice options: KOKORO_VOICE (am_michael, am_adam, am_eric, am_liam, am_onyx, bm_george,
-bm_lewis, bm_daniel ...; am_ = American, bm_ = British) and VOICE_SPEED (1.0 = normal).
+Stock voice options: KOKORO_VOICE (hf_alpha, hf_beta, hm_omega, hm_psi, am_michael, am_onyx, bm_george ...;
+hf_/hm_ = Indian (Hindi-trained) woman/man, am_ = American, bm_ = British) and VOICE_SPEED (1.0 = normal).
+KUMBHA_ACCENT=names (default) says Indian names and Tanglish words with Tamil sounds (Ravana = RAA-va-na),
+indian also gives English the Indian sounds (rough), off keeps espeak's pronunciation (see kumbha/accent.py).
 VOICE_FX=ultron (default) runs the voice through an "Ultron" effect: pitched down, a metallic double
 and a touch of room, so it sounds like a powerful machine. VOICE_FX=off gives the plain voice.
 """
 
+import asyncio
 import io
 import logging
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +29,7 @@ from dotenv import load_dotenv
 from kokoro_onnx import Kokoro
 
 from kumbha import ROOT
+from kumbha import accent
 
 log = logging.getLogger(__name__)
 
@@ -73,17 +82,69 @@ class StockVoice:
         self.voice, self.speed, self.fx = voice, speed, fx
         self.lang = "en-gb" if voice.startswith("b") else "en-us"
         self.model = model or Kokoro(str(KOKORO_DIR / "kokoro-v1.0.onnx"), str(KOKORO_DIR / "voices-v1.0.bin"))
-        self.label = f"Kokoro {voice}" + (f" + {fx} effect" if fx != "off" else "")
+        self.accent = accent.accent()
+        self.label = f"Kokoro {voice}" + (", Indian accent" if self.accent == "indian" else "") + (f" + {fx} effect" if fx != "off" else "")
 
     def ready(self) -> bool:
         return True
 
+    def _create(self, text: str, speed: float) -> tuple[np.ndarray, int]:
+        if self.accent in ("names", "indian"):  # our own phonemes: names and Tanglish said properly
+            phonemes = accent.to_phonemes(text, self.model.tokenizer.phonemize, self.lang, self.accent == "indian")
+            return self.model.create(phonemes, voice=self.voice, speed=speed, is_phonemes=True)
+        return self.model.create(text, voice=self.voice, speed=speed, lang=self.lang)
+
     def synth(self, text: str) -> tuple[np.ndarray, int] | None:
         if self.fx == "ultron":  # generate a little faster, the effect slows it down again
-            audio, sr = self.model.create(text, voice=self.voice, speed=self.speed * ULTRON_PACE, lang=self.lang)
+            audio, sr = self._create(text, self.speed * ULTRON_PACE)
             return ultron_fx(audio, sr), sr
-        audio, sr = self.model.create(text, voice=self.voice, speed=self.speed, lang=self.lang)
-        return audio, sr
+        return self._create(text, self.speed)
+
+
+class EdgeVoice:
+    """Microsoft's neural voices through edge-tts (online, free, no key): Indian English that sounds like a person.
+    About a second to the first audio of a sentence. If the service can't be reached, the offline Kokoro voice
+    (`fallback`, made when first needed) says the sentence instead."""
+
+    name = "edge"
+    TIMEOUT_S = 8
+    REST_S = 60  # after a failure, the offline voice speaks for this long before the online one is tried again
+
+    def __init__(self, voice: str, speed: float = 1.0, fallback=None) -> None:
+        self.voice, self.speed = voice, speed
+        self.rate = f"{round((speed - 1) * 100):+d}%"
+        self._fallback, self._make_fallback = None, fallback
+        self._resting_until = 0.0
+        self.label = f"{voice.replace('Neural', '')} (Microsoft, online)"
+
+    def ready(self) -> bool:
+        return True
+
+    async def _stream(self, text: str) -> bytes:
+        import edge_tts
+        data = b""
+        async for chunk in edge_tts.Communicate(text, self.voice, rate=self.rate).stream():
+            if chunk["type"] == "audio":
+                data += chunk["data"]
+        return data
+
+    def synth(self, text: str) -> tuple[np.ndarray, int] | None:
+        if time.monotonic() < self._resting_until and self._fallback is not None:
+            return self._fallback.synth(text)
+        try:
+            data = asyncio.run(asyncio.wait_for(self._stream(text), self.TIMEOUT_S))
+            if not data:
+                raise RuntimeError("no audio")
+            audio, sr = sf.read(io.BytesIO(data), dtype="float32")
+            return (audio.mean(axis=1) if audio.ndim > 1 else audio), sr
+        except Exception as e:
+            if self._make_fallback is None:
+                raise
+            log.warning("Online voice failed (%s): the offline voice speaks for a minute", str(e)[:160])
+            self._resting_until = time.monotonic() + self.REST_S
+            if self._fallback is None:
+                self._fallback = self._make_fallback()
+            return self._fallback.synth(text)
 
 
 class CloneVoice:
@@ -117,20 +178,48 @@ class CloneVoice:
         return audio, sr
 
 
-def make_voice() -> StockVoice | CloneVoice:
+_kokoro: Kokoro | None = None
+
+
+def kokoro_model() -> Kokoro:
+    """One Kokoro model for every offline voice, loaded the first time one is needed."""
+    global _kokoro
+    if _kokoro is None:
+        _kokoro = Kokoro(str(KOKORO_DIR / "kokoro-v1.0.onnx"), str(KOKORO_DIR / "voices-v1.0.bin"))
+    return _kokoro
+
+
+def kokoro_voice() -> StockVoice:
+    return StockVoice(os.getenv("KOKORO_VOICE", "am_onyx"), float(os.getenv("VOICE_SPEED", "1.0")),
+                      os.getenv("VOICE_FX", "ultron").strip().lower(), kokoro_model())
+
+
+def kokoro_chat_voice() -> StockVoice:
+    return StockVoice(os.getenv("CHAT_VOICE", "am_michael").strip() or "am_michael",
+                      float(os.getenv("CHAT_VOICE_SPEED", "1.0")), "off", kokoro_model())
+
+
+def make_voice() -> EdgeVoice | StockVoice | CloneVoice:
     load_dotenv(ROOT / ".env")
-    kind = os.getenv("KUMBHA_VOICE", "stock").strip().lower()
-    voice = CloneVoice() if kind == "clone" else StockVoice(os.getenv("KOKORO_VOICE", "am_onyx"),
-                                                            float(os.getenv("VOICE_SPEED", "1.0")),
-                                                            os.getenv("VOICE_FX", "ultron").strip().lower())
+    kind = os.getenv("KUMBHA_VOICE", "edge").strip().lower()
+    if kind == "clone":
+        voice = CloneVoice()
+    elif kind == "stock":
+        voice = kokoro_voice()
+    else:
+        voice = EdgeVoice(os.getenv("EDGE_VOICE", "en-IN-NeerjaNeural").strip() or "en-IN-NeerjaNeural",
+                          float(os.getenv("VOICE_SPEED", "1.0")), kokoro_voice)
     log.info("Voice: %s", voice.label)
     return voice
 
 
-def make_chat_voice(base: StockVoice | CloneVoice) -> StockVoice:
-    """The chat character's own voice: a man's Kokoro voice (CHAT_VOICE, plain, no effect), sharing the loaded model."""
-    voice = StockVoice(os.getenv("CHAT_VOICE", "am_michael").strip() or "am_michael",
-                       float(os.getenv("CHAT_VOICE_SPEED", "1.0")), "off",
-                       base.model if isinstance(base, StockVoice) else None)
+def make_chat_voice(base: EdgeVoice | StockVoice | CloneVoice) -> EdgeVoice | StockVoice:
+    """The chat character's own voice, a man's: Microsoft's Indian voice (CHAT_EDGE_VOICE) when Kumbha uses the
+    online voices, else Kokoro (CHAT_VOICE, plain, no effect)."""
+    if isinstance(base, EdgeVoice):
+        voice = EdgeVoice(os.getenv("CHAT_EDGE_VOICE", "en-IN-PrabhatNeural").strip() or "en-IN-PrabhatNeural",
+                          float(os.getenv("CHAT_VOICE_SPEED", "1.0")), kokoro_chat_voice)
+    else:
+        voice = kokoro_chat_voice()
     log.info("Chat voice: %s", voice.label)
     return voice

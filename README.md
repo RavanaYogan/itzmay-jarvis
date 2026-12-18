@@ -69,7 +69,12 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ The page can't be embedded by other sites, and it only loads its own files.
 
 **Voice**
-- ✅ **Local voice.** Kokoro voices (several American, British and Indian-accented options; a woman's voice is the current setting).
+- ✅ **Indian voices.** Kumbha speaks Indian English with Microsoft's neural voice Neerja, Ravana with Prabhat (the
+  voices behind Edge's Read Aloud, through edge-tts: online, free, no key). They say Indian names and Tanglish
+  properly. The reply text goes to Microsoft's voice service; set `KUMBHA_VOICE=stock` to keep everything offline.
+- ✅ **Offline voice.** Kokoro on the CPU, used when the online voice can't be reached. It says Indian names and
+  Tanglish words with Tamil sounds (Ravana is RAA-va-na, not ra-VAA-na).
+- ✅ **Ravana talks Tanglish.** Tamil and English mixed, the way friends talk (on Gemini; `CHAT_LANGUAGE=english` to turn off).
 - ✅ **Voice effect.** An optional deep, metallic effect.
 - ✅ **Voice cloning pipeline.** Record your own clips, prepare long recordings and fine-tune GPT-SoVITS to speak in your voice (optional, see below).
 
@@ -115,7 +120,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 
 - **Ravana's own 3D face**, once his character model is ready (until then he wears a crown and earrings on Kumbha's face, in blue).
 - Optional voice check (only answer the owner's voice), so the wake word only answers you.
-- Tamil and Tanglish replies, and the finished cloned voice.
+- Tanglish for Kumbha too (the local model), Tamil speech recognition, and the finished cloned voice.
 - More actions, such as files and terminal commands. Anything that deletes or removes will sit behind the same password lock.
 
 ---
@@ -232,7 +237,9 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 | `GEMINI_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite` | Kumbha's Gemini models, tried in turn |
 | `CHAT_GEMINI_API_KEY` | (empty) | Only used if `GEMINI_API_KEY` isn't set; Ravana uses `GEMINI_API_KEY` |
 | `CHAT_NAME` | `Ravana` | The chat character's name (also what you say to switch to him) |
-| `CHAT_VOICE` | `am_michael` | Ravana's voice (men: `am_adam`, `am_eric`, `bm_george`, `hm_omega`...) |
+| `CHAT_EDGE_VOICE` | `en-IN-PrabhatNeural` | Ravana's online voice |
+| `CHAT_VOICE` | `am_michael` | Ravana's offline (Kokoro) voice (men: `am_michael`, `bm_george`, `hm_omega`...) |
+| `CHAT_LANGUAGE` | `tanglish` | Ravana talks Tanglish (Tamil and English mixed, in English letters); `english` for English only |
 | `CHAT_GEMINI_MODELS` | `gemini-3.1-flash-lite,...` | Ravana's Gemini models, tried in turn |
 | `USER_NAME` | (empty) | Your name (Ravana uses it) |
 | `KUMBHA_TITLE` | `Master` | How Kumbha addresses you ("Welcome back, Master.") |
@@ -246,8 +253,10 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 | `CHAT_IDLE_S` | `180` | Ravana's conversation mode: seconds of silence before he goes back to standby |
 | `BARGE_IN` | `on` | Talking over Kumbha interrupts it (`off` to disable) |
 | `WHISPER_MODEL` | `medium.en` | Speech recognizer (`small.en` is faster but mishears more on an Indian accent) |
-| `KUMBHA_VOICE` | `stock` | `stock` (Kokoro) or `clone` (your trained voice) |
-| `KOKORO_VOICE` | `am_onyx` | Voice name, e.g. `af_heart`, `af_bella`, `am_michael`, `bm_george`, `hm_omega` (Indian accent) |
+| `KUMBHA_VOICE` | `edge` | `edge` (Microsoft's Indian neural voices, online), `stock` (Kokoro, offline) or `clone` (your trained voice) |
+| `EDGE_VOICE` | `en-IN-NeerjaNeural` | Kumbha's online voice (`en-IN-NeerjaExpressiveNeural`, `en-IN-PrabhatNeural`; Tamil: `ta-IN-PallaviNeural`, `ta-IN-ValluvarNeural`) |
+| `KOKORO_VOICE` | `am_onyx` | Offline voice: `af_heart`, `am_michael`, `bm_george`, `hf_alpha`, `hm_omega`... |
+| `KUMBHA_ACCENT` | `names` | Offline voice: `names` = Indian names and Tanglish words with Tamil sounds; `indian` = English too (rough); `off` |
 | `VOICE_SPEED` | `1.0` | Speaking speed |
 | `VOICE_FX` | `ultron` | `ultron` = deep metallic effect, `off` = plain voice |
 | `CARD` | `fullscreen` | `fullscreen` desk display, or `window` for a small card |
@@ -255,7 +264,7 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 ## How it works
 
 ```
- wake ────► greeting ──► listen (Whisper, GPU) ──► Gemini (+ memory, + actions) ──► speak (Kokoro)
+ wake ────► greeting ──► listen (Whisper, GPU) ──► Gemini (+ memory, + actions) ──► speak (Indian voice)
     ▲                         ▲                                                        │
     │                         └───────────── follow-up, or interrupt ◄─────────────────┘
     └──────────────────── standby  ◄── silence / "that's all"
@@ -384,7 +393,8 @@ src/kumbha/
   assistant.py      listening, interrupting, speaking, lip-sync mouth shapes, streaming replies
   brains.py         persona, Gemini, memory (SQLite + RAG), computer-action rounds
   tools.py          the computer actions and the password lock
-  voices.py         Kokoro voices, the voice effect, the cloned voice
+  voices.py         Microsoft's Indian voices, Kokoro voices, the voice effect, the cloned voice
+  accent.py         Indian names and Tanglish said with Tamil sounds (offline voice)
   ui/index.html     the card: HUD, chat, hologram (Three.js)
   ui/vendor/        Three.js, its add-ons, the face models (face.glb, face.obj)
   record_voice.py, prep_recordings.py, voice_server.py, mic_check.py   voice cloning tools
@@ -401,6 +411,7 @@ Built on free and open-source projects:
 
 - [Gemini API](https://ai.google.dev/) (Google, free tier)
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT)
+- [edge-tts](https://github.com/rany2/edge-tts) (LGPL-3.0) for Microsoft's neural voices
 - [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0) via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (MIT)
 - [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) (MIT)
 - [FastEmbed](https://github.com/qdrant/fastembed) (Apache-2.0) with [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) (MIT)

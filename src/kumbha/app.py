@@ -282,6 +282,10 @@ class Engine:
         if not on and self.who == "chat" and self.speaker:
             self.switch("kumbha")
 
+    def chat_ready(self) -> bool:
+        """The chat character can be switched to: switched on in the tray and his brain loaded."""
+        return self.ravana_on and "chat" in self.brains
+
     def health(self) -> list[dict]:
         """How each part is doing, for the tray widget: name, level (ok, warn, bad, off) and a short detail."""
         parts = []
@@ -460,7 +464,7 @@ class Engine:
                         audio = ear.listen(stop=self.wake, max_s=8.0)
                         if audio is None:
                             break
-                        rest = A.wake_rest(A.transcribe(stt, audio, keep=False))
+                        rest = A.wake_rest(A.transcribe(stt, audio, keep=False, chat=self.chat_ready()))
                         if rest is not None:
                             log.info("Woken by voice")
                             return rest
@@ -502,7 +506,7 @@ class Engine:
                 if audio is not None:
                     self.state("thinking", "Transcribing")
                     try:
-                        text = A.transcribe(stt, audio)
+                        text = A.transcribe(stt, audio, chat=self.chat_ready())
                     except Exception as e:  # e.g. a CUDA library problem; say so and go back to sleep
                         log.exception("Transcription failed")
                         self.hub.emit(type="delta", text=f"(I couldn't hear that: {e})")
