@@ -69,7 +69,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ The page can't be embedded by other sites, and it only loads its own files.
 
 **Voice**
-- ✅ **Indian voices.** Kumbha speaks Indian English with Microsoft's neural voice Neerja, Ravana with Prabhat (the
+- ✅ **Indian voices.** Kumbha speaks Indian English with Microsoft's neural voice Neerja, Ravana Tanglish with the Tamil voice Valluvar (the
   voices behind Edge's Read Aloud, through edge-tts: online, free, no key). They say Indian names and Tanglish
   properly. The reply text goes to Microsoft's voice service; set `KUMBHA_VOICE=stock` to keep everything offline.
 - ✅ **Offline voice.** Kokoro on the CPU, used when the online voice can't be reached. It says Indian names and
@@ -237,7 +237,7 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 | `GEMINI_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite` | Kumbha's Gemini models, tried in turn |
 | `CHAT_GEMINI_API_KEY` | (empty) | Only used if `GEMINI_API_KEY` isn't set; Ravana uses `GEMINI_API_KEY` |
 | `CHAT_NAME` | `Ravana` | The chat character's name (also what you say to switch to him) |
-| `CHAT_EDGE_VOICE` | `en-IN-PrabhatNeural` | Ravana's online voice |
+| `CHAT_EDGE_VOICE` | `ta-IN-ValluvarNeural` | Ravana's online voice (native Tamil; reads his Tamil words from Tamil script) |
 | `CHAT_VOICE` | `am_michael` | Ravana's offline (Kokoro) voice (men: `am_michael`, `bm_george`, `hm_omega`...) |
 | `CHAT_LANGUAGE` | `tanglish` | Ravana talks Tanglish (Tamil and English mixed, in English letters); `english` for English only |
 | `CHAT_GEMINI_MODELS` | `gemini-3.1-flash-lite,...` | Ravana's Gemini models, tried in turn |

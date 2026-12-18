@@ -29,6 +29,7 @@ from kumbha.brains import LOCAL_ONLY, REMEMBER, Brain, Memory, chat_name, kumbha
 from kumbha.log import setup_logging
 from kumbha.record_voice import db
 from kumbha.tools import Tools, password_ok
+from kumbha.tamil import to_tanglish
 from kumbha.voices import CloneVoice, EdgeVoice, StockVoice, make_voice
 
 log = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ WORDS = re.compile(r"[^a-z0-9' ]+")
 KUMBHA_NAME = r"[kcg](?:u|oo|o)mb(?:ha?|aa?|ah|er)"  # never a bare "comb"
 KUMBHA_HEARD = rf"(?:[kcg](?:u|oo|o)mbh?a?[\s-]?k[ae]ra?n(?:a|ah|an)?|{KUMBHA_NAME})"
 # the wake phrase, only at the very start of a turn: "Hey Kumbha", "Wake up, Kumbhakarna", "Kumbhakarna, wake up"
-WAKE_PREFIX = re.compile(rf"^\s*(?:(?:hey|hi|hello|ok|okay|yo|hay|hai|a)[\s,]+|wake(?:[\s-]*up)?[\s,]+)?"
+WAKE_PREFIX = re.compile(rf"^\s*(?:(?:hey|he|hi|hello|ok|okay|yo|hay|hai|a)[\s,]+|wake(?:[\s-]*up)?[\s,]+)?"
                          rf"{KUMBHA_HEARD}\b(?:[\s,]+wake(?:[\s-]*up)?\b)?[\s,.!?-]*", re.I)
 NAME_VARIANTS = {"ravana": ["revana", "revane", "ravane", "ravanah", "ravanay", "rabana", "revvano", "revano", "ravano",
                             "ravanna", "raavana", "rawana", "ravan", "ravena", "ravenna"]}
@@ -137,14 +138,48 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", WORDS.sub(" ", text.lower())).strip()
 
 
+WAKE_NAME_P = 0.12  # standby: how sure Whisper must be of the name itself (a real "Kumbha" 0.15-0.8, a cough 0.0)
+WAKE_NO_SPEECH = 0.5  # standby: stricter than NO_SPEECH
+WAKE_LOGPROB = -0.8
+
+
+def hotwords(chat: bool | None = None) -> str:
+    """The names as Whisper hotwords: without them Whisper writes "Ravana" as "Rana", "Revana", "Rabana"... Names
+    only: with app names too, Whisper wrote the whole list on a noise clip."""
+    chat = not LOCAL_ONLY if chat is None else chat
+    return f"Kumbha, Kumbhakarna, {chat_name()}" if chat else "Kumbha, Kumbhakarna"
+
+
+def echoed_hotwords(text: str, hot: str) -> bool:
+    """Whisper sometimes writes its hotwords back on noise ("23 Kumbha, Kumbhakarna, Ravana 23")."""
+    names = [plain(n) for n in hot.split(",")]
+    return len(names) > 1 and " ".join(names) in plain(text)
+
+
+def wake_heard(stt: WhisperModel, audio: np.ndarray, chat: bool | None = None) -> str | None:
+    """Standby: what follows the wake phrase ("" for the phrase alone), or None. Stricter than transcribe(): with the
+    names as hotwords Whisper writes "Kumbha" for a cough or a mumble, so the name itself must be clearly heard
+    (its word probability), and the clip must sound like speech."""
+    hot = hotwords(chat)
+    segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot, word_timestamps=True)[0])
+    text = " ".join(s.text for s in segs).strip()
+    rest = wake_rest(text)
+    if rest is None or not segs:
+        return None
+    name_p = max((w.probability for s in segs for w in (s.words or []) if re.search(KUMBHA_HEARD, w.word, re.I)), default=0.0)
+    quiet, logp = max(s.no_speech_prob for s in segs), min(s.avg_logprob for s in segs)
+    if name_p < WAKE_NAME_P or quiet > WAKE_NO_SPEECH or logp < WAKE_LOGPROB or echoed_hotwords(text, hot):
+        log.info("Not a wake phrase: %r (name %.2f, no-speech %.2f, logprob %.2f)", text, name_p, quiet, logp)
+        return None
+    log.debug("Wake phrase %r (name %.2f, no-speech %.2f, logprob %.2f)", text, name_p, quiet, logp)
+    return rest
+
+
 def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bool | None = None) -> str:
     """Words in the audio, or "" when Whisper thinks it was noise (it invents phrases like "Thank you" then).
     keep=False: not kept in data/heard (standby, when the mic hears the room and not someone talking to him).
     chat: the chat character can be switched to (the tray's Ravana switch), so his name is a hotword too."""
-    # the names as hotwords: without them Whisper writes "Ravana" as "Rana", "Revana", "Rabana"... Names only: with
-    # app names too, Whisper wrote the whole list on a noise clip.
-    chat = not LOCAL_ONLY if chat is None else chat
-    hot = f"Kumbha, Kumbhakarna, {chat_name()}" if chat else "Kumbha, Kumbhakarna"
+    hot = hotwords(chat)
     segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot)[0])
     text = " ".join(s.text for s in segs).strip()
     if not segs:
@@ -153,7 +188,7 @@ def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bo
     log.debug("Heard %r (no-speech %.2f, logprob %.2f)", text, quiet, logp)
     if keep:
         save_heard(audio, text)
-    if quiet > NO_SPEECH or logp < -1.2 or plain(text) in HALLUCINATIONS:
+    if quiet > NO_SPEECH or logp < -1.2 or plain(text) in HALLUCINATIONS or echoed_hotwords(text, hot):
         log.info("Ignored as noise: %r", text)
         return ""
     return text
@@ -527,7 +562,7 @@ def reply(brain: Brain, speaker: Speaker, user_text: str, on_text=None, on_thoug
         on_text(tail)
     if not cut:
         speaker.say(pending + tail)
-    log.info("Kumbha: %s", answer.strip())
+    log.info("Kumbha: %s", to_tanglish(answer.strip()))
     log.debug("Brain finished in %.1fs", time.perf_counter() - t0)
     if full.strip():
         for fact in brain.finish(user_text, full):

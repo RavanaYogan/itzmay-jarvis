@@ -50,6 +50,7 @@ from dotenv import load_dotenv
 from kumbha import ROOT
 from kumbha import assistant as A
 from kumbha import brains as B
+from kumbha import tamil
 from kumbha import tools as T
 from kumbha import voices as V
 from kumbha.log import setup_logging
@@ -464,7 +465,7 @@ class Engine:
                         audio = ear.listen(stop=self.wake, max_s=8.0)
                         if audio is None:
                             break
-                        rest = A.wake_rest(A.transcribe(stt, audio, keep=False, chat=self.chat_ready()))
+                        rest = A.wake_heard(stt, audio, chat=self.chat_ready())
                         if rest is not None:
                             log.info("Woken by voice")
                             return rest
@@ -557,9 +558,15 @@ class Engine:
                         time.sleep(0.1)
             watcher = threading.Thread(target=watch, daemon=True)
             watcher.start()
+        shown = tamil.TanglishStream()  # Ravana writes Tamil in Tamil script (for his voice); people read Tanglish
+
+        def show(piece: str) -> None:
+            if piece:
+                self.hub.emit(type="delta", text=piece)
+
         try:
             A.reply(self.brain, self.speaker, text, abort=self.cut,
-                    on_text=lambda p: self.hub.emit(type="delta", text=p),
+                    on_text=lambda p: show(shown.feed(p)),
                     on_thought=self.thought,
                     on_remember=lambda f: self.hub.emit(type="remembered", text=f),
                     tools=self.tools if self.who == "kumbha" else None,  # only Kumbha touches the computer
@@ -583,6 +590,7 @@ class Engine:
             done.set()
             if watcher:
                 watcher.join(timeout=1)
+        show(shown.flush())
         self.hub.emit(type="done")
 
 

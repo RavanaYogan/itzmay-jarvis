@@ -336,16 +336,22 @@ Memory:
 Because this is spoken: no markdown, bold, lists, emojis, code blocks, URLs or headings. Say numbers, times and symbols the way a person says them aloud."""
 
 
-# CHAT_LANGUAGE=tanglish (default): the chat character talks Tanglish, the way friends in Tamil Nadu talk.
-# The spellings asked for here are the ones kumbha/accent.py reads with Tamil sounds. CHAT_LANGUAGE=english: English.
+# CHAT_LANGUAGE=tanglish (default): the chat character talks Tanglish, the way friends in Tamil Nadu talk. He writes
+# the Tamil words in Tamil script so the Tamil voice says them like a native speaker; people see them in English
+# letters (kumbha/tamil.py). CHAT_LANGUAGE=english: English only.
 TANGLISH = """
 
-Language: Tanglish. Talk the way friends in Tamil Nadu talk: Tamil and English mixed in the same sentence, like "Seri da, naan paathukaren. Don't worry, it'll be fine." At least half of every sentence in Tamil words: the everyday words, feelings, questions and fillers are Tamil; English only where people really say it in English (technical words, names of things, numbers, times). An English word can take a Tamil ending with a hyphen: office-la, phone-ku, AI-nu.
-- Write it only in English letters, never in Tamil script.
-- Spell the Tamil the common Tanglish way: aa for a long a (naan, paaru, vaanga), th for the soft t (thala, theriyum, paathu), dh where it sounds like d (theriyadhu, vandhu), zh for the special l (tamizh, vazhi), double the letter when it's said long (romba, irukken, akka, nalla).
-- Natural words: enna, epdi, seri, illa, aama, romba, konjam, semma, paakalaam, sollu, theriyum, venum, da (to a friend), thala.
+Language: Tanglish. Talk the way friends in Chennai talk: Tamil and English mixed in the same sentence. At least half of every sentence is Tamil: everyday words, feelings, questions and fillers in Tamil; English only where people really say it in English (technical words, names of things, numbers, times, short phrases like "no problem").
+- Write every Tamil word in Tamil script and every English word in English letters, in the same sentence, like: "சரி டா, நான் பாத்துக்கறேன். Don't worry, எல்லாம் fine ஆகும்." A Tamil ending on an English word goes in Tamil script right after it: office-ல, phone-க்கு, meeting-ஆ.
+- Spoken Chennai Tamil, not formal written Tamil: பண்ணு not செய், இருக்கு not உள்ளது, போச்சு, வந்துட்டேன், சாப்பிட்டியா.
+- Natural words: என்ன, எப்படி, சரி, இல்ல, ஆமா, ரொம்ப, கொஞ்சம், செம்ம, பாக்கலாம், சொல்லு, தெரியும், வேணும், டா (to a friend).
+- Names stay in English letters: Yogan, Kumbhakarna, Ravana.
 - If the person asks for English only, answer in English until they ask for Tanglish again.
 - The [remember: ...] line stays in plain English."""
+
+
+TAMIL_SCRIPT_RULE = ("Most important rule: write every Tamil word in Tamil script (தமிழ் எழுத்து), never in English letters, "
+                     "even if earlier replies in this conversation were typed in English letters. English words stay in English.")
 
 
 def chat_language() -> str:
@@ -572,6 +578,8 @@ class Brain:
 
 
 class GeminiBrain(Brain):
+    turn_hint = ""  # a short reminder sent with each message (not saved in the history)
+
     """Gemini (free tier). `key_env` names the .env key; `fallback_env` is used, with a warning, if it's empty.
 
     The free tier limits each model separately (gemini-2.5-flash: about 20 requests a day), so `models` is a
@@ -618,7 +626,8 @@ class GeminiBrain(Brain):
             thinking_config=types.ThinkingConfig(thinking_budget=self.thinking, include_thoughts=True),  # -1: model decides
         )
         contents = [types.Content(role=m["role"], parts=[types.Part(text=m["text"])]) for m in self.memory.messages]
-        contents.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
+        said = user_text + (f"\n\n({self.turn_hint})" if self.turn_hint else "")  # the hint isn't saved in the history
+        contents.append(types.Content(role="user", parts=[types.Part(text=said)]))
         said, chain = False, self._pick()
         for _ in range(MAX_TOOL_ROUNDS + 1):
             parts, calls = [], []  # every part is sent back as it came: calls carry the model's thought signatures
@@ -883,8 +892,13 @@ def kumbha_brain(memory: Memory) -> Brain:
 def chat_brain(memory: Memory) -> Brain:
     """The chat character: Gemini on the main key (GEMINI_API_KEY); CHAT_GEMINI_API_KEY only if that one isn't set."""
     persona = CHAT_PERSONA + (TANGLISH if chat_language() == "tanglish" else "")
-    return GeminiBrain(memory, persona, 0.7, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
+    if chat_language() == "tanglish":  # first and last, or the model copies older replies typed in English letters
+        persona = (TAMIL_SCRIPT_RULE + "\n\n" + persona + "\n\n" + TAMIL_SCRIPT_RULE)
+    brain = GeminiBrain(memory, persona, 0.7, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
                        models=model_chain(os.getenv("CHAT_GEMINI_MODELS") or CHAT_GEMINI_MODELS))
+    if chat_language() == "tanglish":
+        brain.turn_hint = "Reply in Tanglish: Tamil words in Tamil script, English words in English letters."
+    return brain
 
 
 def model_chain(text: str) -> list[str]:

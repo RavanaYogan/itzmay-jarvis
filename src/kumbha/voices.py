@@ -1,8 +1,8 @@
 """Text-to-speech voices. KUMBHA_VOICE in .env picks one:
 
   edge   (default)  Microsoft's neural Indian-English voices (online, the same voices as Edge's Read Aloud):
-                    EDGE_VOICE for Kumbha (en-IN-NeerjaNeural), CHAT_EDGE_VOICE for Ravana (en-IN-PrabhatNeural).
-                    They say Indian names and Tanglish properly. The reply text goes to Microsoft's voice service;
+                    EDGE_VOICE for Kumbha (en-IN-NeerjaNeural, Indian English), CHAT_EDGE_VOICE for Ravana
+                    (ta-IN-ValluvarNeural: native Tamil, reads his Tamil words from Tamil script, English as Indian English). The reply text goes to Microsoft's voice service;
                     without internet the offline Kokoro voice below speaks instead.
   stock             open-source voice (Kokoro), runs locally on the CPU, no server needed
   clone             my cloned voice through the GPT-SoVITS server (python -m kumbha.voice_server)
@@ -19,6 +19,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from dotenv import load_dotenv
 from kokoro_onnx import Kokoro
 
 from kumbha import ROOT
-from kumbha import accent
+from kumbha import accent, tamil
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ class StockVoice:
         return True
 
     def _create(self, text: str, speed: float) -> tuple[np.ndarray, int]:
+        text = tamil.to_tanglish(text)  # Kokoro can't read Tamil script: Ravana's Tamil words in English letters
         if self.accent in ("names", "indian"):  # our own phonemes: names and Tanglish said properly
             phonemes = accent.to_phonemes(text, self.model.tokenizer.phonemize, self.lang, self.accent == "indian")
             return self.model.create(phonemes, voice=self.voice, speed=speed, is_phonemes=True)
@@ -99,6 +101,16 @@ class StockVoice:
             audio, sr = self._create(text, self.speed * ULTRON_PACE)
             return ultron_fx(audio, sr), sr
         return self._create(text, self.speed)
+
+
+# names as each voice must see them to say them whole. Written "Kumbhakarna", every Microsoft voice dropped the end
+# ("Kumbhakar"); "Kumbha-karna" came out complete. The Tamil voices say names natively from Tamil script.
+SAY_AS = {
+    "en": [(r"\bKumbhakarna\b", "Kumbha-karna")],
+    "hi": [(r"\bKumbhakarna\b", "Kumbha-karna")],
+    "ta": [(r"\bKumbhakarna\b", "கும்பகர்ணா"), (r"\bKumbha\b", "கும்பா"), (r"\bRavana\b", "ராவணா"),
+           (r"\bYogan\b", "யோகன்")],
+}
 
 
 class EdgeVoice:
@@ -128,11 +140,16 @@ class EdgeVoice:
                 data += chunk["data"]
         return data
 
+    def say_as(self, text: str) -> str:
+        for pattern, spoken in SAY_AS.get(self.voice[:2], []):
+            text = re.sub(pattern, spoken, text, flags=re.I)
+        return text
+
     def synth(self, text: str) -> tuple[np.ndarray, int] | None:
         if time.monotonic() < self._resting_until and self._fallback is not None:
             return self._fallback.synth(text)
         try:
-            data = asyncio.run(asyncio.wait_for(self._stream(text), self.TIMEOUT_S))
+            data = asyncio.run(asyncio.wait_for(self._stream(self.say_as(text)), self.TIMEOUT_S))
             if not data:
                 raise RuntimeError("no audio")
             audio, sr = sf.read(io.BytesIO(data), dtype="float32")
@@ -217,7 +234,7 @@ def make_chat_voice(base: EdgeVoice | StockVoice | CloneVoice) -> EdgeVoice | St
     """The chat character's own voice, a man's: Microsoft's Indian voice (CHAT_EDGE_VOICE) when Kumbha uses the
     online voices, else Kokoro (CHAT_VOICE, plain, no effect)."""
     if isinstance(base, EdgeVoice):
-        voice = EdgeVoice(os.getenv("CHAT_EDGE_VOICE", "en-IN-PrabhatNeural").strip() or "en-IN-PrabhatNeural",
+        voice = EdgeVoice(os.getenv("CHAT_EDGE_VOICE", "ta-IN-ValluvarNeural").strip() or "ta-IN-ValluvarNeural",
                           float(os.getenv("CHAT_VOICE_SPEED", "1.0")), kokoro_chat_voice)
     else:
         voice = kokoro_chat_voice()
